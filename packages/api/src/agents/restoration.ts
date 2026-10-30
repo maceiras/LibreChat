@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { FileSources } from 'librechat-data-provider';
-import type { CustomOpenAIClient } from '@librechat/agents';
+import type { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';

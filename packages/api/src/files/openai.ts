@@ -4,7 +4,8 @@ import path from 'node:path';
 import { Types } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { GraphEvents, Providers, CustomOpenAIClient } from '@librechat/agents';
+import { GraphEvents, Providers } from '@librechat/agents';
+import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import {
   FileContext,
   FileSources,
@@ -53,8 +54,6 @@ interface OpenAIFileHandlerOptions {
   req: ServerRequest;
   handler: EventHandler;
   imageSource?: string;
-  onProgress?: () => void | Promise<void>;
-  onError?: () => void | Promise<void>;
   getStrategyFunctions: (source: string) => { saveBuffer?: SaveBufferFn };
   createFile: (file: Partial<IMongoFile>, disableTTL?: boolean) => Promise<IMongoFile | null>;
   getRetentionExpiry: (req: ServerRequest) => Promise<RetentionExpiry>;
@@ -446,8 +445,6 @@ export function createOpenAIFileHandler({
   req,
   handler,
   imageSource,
-  onProgress,
-  onError,
   onFile,
   createFile,
   getStrategyFunctions,
@@ -494,8 +491,8 @@ export function createOpenAIFileHandler({
         maxRetries: 1,
       });
       const defaultSource = req.config?.fileStrategy ?? FileSources.local;
-      const limit =
-        getConfiguredFileSizeLimit(req, { provider: context.provider }) ?? 20 * megabyte;
+      const provider = context.provider === Providers.AZURE ? Providers.AZURE : Providers.OPENAI;
+      const limit = getConfiguredFileSizeLimit(req, { provider }) ?? 20 * megabyte;
       for (const citation of citations) {
         const key = `${metadata.run_id}:${citation.container_id}:${citation.file_id}`;
         if (processed.has(key)) {
@@ -503,7 +500,6 @@ export function createOpenAIFileHandler({
         }
         processed.add(key);
         try {
-          await onProgress?.();
           const timeout = AbortSignal.timeout(30_000);
           const response = await client.containers.files.content.retrieve(
             citation.file_id,
@@ -560,7 +556,6 @@ export function createOpenAIFileHandler({
           }
           await onFile(file);
         } catch (error) {
-          await onError?.();
           processed.delete(key);
           logger.error('[OpenAI Code Interpreter] Failed to save output file', error);
         }

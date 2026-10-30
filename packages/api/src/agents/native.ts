@@ -1,6 +1,6 @@
+import type { GenericTool, GraphTools, LCTool, LCToolRegistry } from '@librechat/agents';
 import type { FileMethods } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
-import type { GenericTool, GraphTools, LCTool, LCToolRegistry } from '@librechat/agents';
 import type { PrimeInvokedSkillsDeps, PrimeSkillFilesParams } from './skillFiles';
 import type { ReusableOpenAIContainer } from './container';
 import type { InitializedAgent } from './initialize';
@@ -8,8 +8,8 @@ import type { ToolExecuteOptions } from './handlers';
 import type { ServerRequest } from '~/types';
 import { collectRestorableFileIds, restoreContainerFiles } from './restoration';
 import { createOpenAISkillResourcePrimer } from './bundles';
-import { prepareCommonsTools } from './commons';
 import { extractInvokedSkillsFromPayload } from './run';
+import { prepareCommonsTools } from './commons';
 
 interface NativeResourceDependencies {
   req: ServerRequest;
@@ -21,18 +21,17 @@ interface NativeResourceDependencies {
 
 interface NativeResourcePreparation {
   container: Pick<ReusableOpenAIContainer, 'client' | 'id'>;
-  agent: Pick<
-    InitializedAgent,
-    | 'id'
-    | 'accessibleSkillIds'
-    | 'activeSkillNames'
-    | 'manualSkillPrimes'
-    | 'alwaysApplySkillPrimes'
-  > & {
-    tools?: GraphTools;
-    toolDefinitions?: LCTool[];
-    toolRegistry?: LCToolRegistry;
-  };
+  agent: Pick<InitializedAgent, 'id'> &
+    Partial<
+      Pick<
+        InitializedAgent,
+        'accessibleSkillIds' | 'activeSkillNames' | 'manualSkillPrimes' | 'alwaysApplySkillPrimes'
+      >
+    > & {
+      tools?: GraphTools;
+      toolDefinitions?: LCTool[];
+      toolRegistry?: LCToolRegistry;
+    };
   conversationId: string;
   history: TMessage[];
   payload: PrimeInvokedSkillsDeps['payload'];
@@ -127,7 +126,7 @@ export function createOpenAIResources(deps: NativeResourceDependencies): OpenAIR
           (prime) => [prime.name, prime],
         ),
       );
-      const names = new Set([...extractInvokedSkillsFromPayload(payload), ...fresh.keys()]);
+      const names = new Set([...extractInvokedSkillsFromPayload(payload ?? []), ...fresh.keys()]);
       for (const name of names) {
         const pinned = fresh.get(name);
         if (pinned && !accessibleIds.has(pinned._id.toString())) continue;

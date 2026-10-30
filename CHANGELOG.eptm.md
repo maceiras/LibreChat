@@ -1,9 +1,35 @@
 # EPTM Changelog — LibreChat
 
 This changelog tracks changes specific to our fork, integrated into `local_main`.
-Current base: LibreChat `v0.8.7` (`9e74cc0`). Entries are listed newest first.
+Current base: LibreChat `v0.8.8` (`e8f3be086`). Entries are listed newest first.
 Features are grouped by integration date, with commit references, behavior changes,
 and compatibility, limitations, and validation notes when available.
+
+## 2026-10-30
+
+### Integrate LibreChat v0.8.8
+
+- Replace the V2 attachment-upload fork with upstream unified uploads and the
+  deployment's current provider/text delivery policy. Preserve the PDF page-count
+  rule: fewer than ten pages go to the provider; ten or more use text extraction.
+- Use upstream activity and elapsed-time displays; remove the custom Responses
+  progress timeline and replay events.
+- Port native OpenAI Responses Code Interpreter, signed container reuse, atomic
+  continuation claims, skill/archive transfer, conversation-file restoration and
+  Wikimedia Commons imports to the v0.8.8 agent interfaces.
+- Preserve selective delivery of generated files, inline image attachments and
+  authenticated downloads from sandbox Markdown links.
+- Reuse upstream deployment-skill loading and the upstream nonblocking
+  Meilisearch query-update hook.
+- Run the PDF page-routing regression suite during the API image build.
+
+**Validation:** scoped static checks and workspace TypeScript checks pass. The
+focused native-workspace, agent wiring, upload-route, schema and frontend suites
+pass, as do all 13 PDF-routing checks. The isolated Lighthouse run passes its
+LCP, CLS and TBT budgets (median LCP 3.91 s). The production multi-stage image
+build passes, including its PDF tests; a network-disabled runtime smoke test loads
+the native workspace APIs, PDF worker, merged config and all seven deployment
+skills. No live OpenAI call or deployment was performed for this integration.
 
 ## 2026-09-29
 

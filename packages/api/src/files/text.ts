@@ -2,9 +2,10 @@ import axios from 'axios';
 import FormData from 'form-data';
 import { createReadStream } from 'fs';
 import { logger } from '@librechat/data-schemas';
-import { FileSources, inferMimeType } from 'librechat-data-provider';
+import { FileSources } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
-import { logAxiosError } from '~/utils';
+import { logAxiosError, readFileAsString } from '~/utils';
+import { getFileExtractionLogDetails } from './extract';
 import { generateShortLivedToken } from '~/crypto/jwt';
 
 const MARKDOWN_MIME_TYPES = new Set([
@@ -16,28 +17,6 @@ const MARKDOWN_MIME_TYPES = new Set([
 ]);
 
 const MARKDOWN_EXTENSIONS_RE = /\.(md|markdown|mdown|mkdn|mkd|mdwn)$/i;
-
-const APPLICATION_TEXT_MIME_TYPES = new Set([
-  ...MARKDOWN_MIME_TYPES,
-  'application/csv',
-  'application/ecmascript',
-  'application/javascript',
-  'application/sql',
-  'application/toml',
-  'application/typescript',
-  'application/vnd.coffeescript',
-  'application/x-httpd-php',
-  'application/x-javascript',
-  'application/x-sh',
-  'application/x-shellscript',
-  'application/x-toml',
-  'application/x-yaml',
-  'application/yaml',
-  'image/svg',
-  'image/svg+xml',
-]);
-
-const BINARY_CONTROL_CHARACTERS = /(?![\t\n\r\f\v])\p{Cc}/u;
 
 function normalizeMimeType(mimetype: string): string {
   if (!mimetype) {
@@ -55,68 +34,69 @@ function isMarkdownFile(file: Express.Multer.File): boolean {
   return MARKDOWN_EXTENSIONS_RE.test(file.originalname ?? '');
 }
 
-function isPlainTextMimeType(mimetype: string): boolean {
-  return (
-    (mimetype.startsWith('text/') && mimetype !== 'text/rtf') ||
-    APPLICATION_TEXT_MIME_TYPES.has(mimetype) ||
-    /^application\/(?:[\w.+-]+\+)?(?:json|xml)$/.test(mimetype)
-  );
-}
-
-function supportsNativeText(file: Express.Multer.File): boolean {
-  const inferredType = inferMimeType(file.originalname, '');
-  if (inferredType && !isPlainTextMimeType(inferredType)) {
-    return false;
-  }
-  const mimetype = normalizeMimeType(file.mimetype);
-  if (!mimetype || mimetype === 'application/octet-stream') {
-    return !inferredType || isPlainTextMimeType(inferredType);
-  }
-  return isPlainTextMimeType(mimetype);
-}
-
-function extractionError(file: Express.Multer.File): Error {
-  return new Error(
-    `Unable to extract text from "${file.originalname}". ` +
-      'No compatible text extractor succeeded for this file. ' +
-      'Convert it to a PDF containing selectable text or a UTF-8 TXT file, ' +
-      'or use a model that supports this format directly.',
-  );
-}
-
 /**
- * Attempts to parse text using RAG API, falls back to native text parsing
+ * Attempts to parse text using RAG API, falls back to native text parsing.
  * @param params - The parameters object
  * @param params.req - The Express request object
  * @param params.file - The uploaded file
  * @param params.file_id - The file ID
+ * @param params.allowNativeFallback - When false, throw instead of falling back to native parsing
+ *   if the RAG API is unavailable. Callers handling document types (docx/pdf/etc.) set this so a
+ *   RAG outage can be routed to the built-in document parser rather than degraded to raw bytes.
  * @returns
  */
 export async function parseText({
   req,
   file,
   file_id,
+  allowNativeFallback = true,
 }: {
   req: ServerRequest;
   file: Express.Multer.File;
   file_id: string;
+  allowNativeFallback?: boolean;
 }): Promise<{ text: string; bytes: number; source: string }> {
-  if (!process.env.RAG_API_URL) {
-    logger.debug('[parseText] RAG_API_URL not defined, falling back to native text parsing');
+  const getExtractionLogDetails = (error: unknown) =>
+    getFileExtractionLogDetails({
+      filters: req.config?.filters,
+      filename: file.originalname,
+      fileId: file_id,
+      error,
+    });
+  const { contentProtected, fileLabel } = getExtractionLogDetails(undefined);
+  const logRagError = (message: string, error: unknown): void => {
+    if (!contentProtected) {
+      logAxiosError({ message, error });
+      return;
+    }
+    logger.error(message, getExtractionLogDetails(error).errorMetadata);
+  };
+  const nativeFallback = (): Promise<{ text: string; bytes: number; source: string }> => {
+    if (!allowNativeFallback) {
+      throw new Error(
+        `[parseText] RAG text extraction unavailable for ${fileLabel} and native fallback is disabled`,
+      );
+    }
     return parseTextNative(file);
+  };
+
+  if (!process.env.RAG_API_URL) {
+    logger.debug('[parseText] RAG_API_URL not defined');
+    return nativeFallback();
   }
 
   if (isMarkdownFile(file)) {
+    const markdownFileLabel = contentProtected ? fileLabel : file.originalname;
     logger.debug(
-      `[parseText] Markdown file detected (${file.originalname}, ${file.mimetype}), using native parsing to preserve raw formatting`,
+      `[parseText] Markdown file detected (${markdownFileLabel}, ${file.mimetype}), using native parsing to preserve raw formatting`,
     );
     return parseTextNative(file);
   }
 
   const userId = req.user?.id;
   if (!userId) {
-    logger.debug('[parseText] No user ID provided, falling back to native text parsing');
-    return parseTextNative(file);
+    logger.debug('[parseText] No user ID provided');
+    return nativeFallback();
   }
 
   try {
@@ -124,15 +104,12 @@ export async function parseText({
       timeout: 10000,
     });
     if (healthResponse?.statusText !== 'OK' && healthResponse?.status !== 200) {
-      logger.debug('[parseText] RAG API health check failed, falling back to native parsing');
-      return parseTextNative(file);
+      logger.debug('[parseText] RAG API health check failed');
+      return nativeFallback();
     }
   } catch (healthError) {
-    logAxiosError({
-      message: '[parseText] RAG API health check failed, falling back to native parsing:',
-      error: healthError,
-    });
-    return parseTextNative(file);
+    logRagError('[parseText] RAG API health check failed:', healthError);
+    return nativeFallback();
   }
 
   try {
@@ -155,12 +132,8 @@ export async function parseText({
     const responseData = response.data;
     logger.debug(`[parseText] RAG API completed successfully (${response.status})`);
 
-    if (
-      typeof responseData?.text !== 'string' ||
-      BINARY_CONTROL_CHARACTERS.test(responseData.text) ||
-      (!responseData.text.trim() && !supportsNativeText(file))
-    ) {
-      throw new Error('RAG API did not return readable text');
+    if (!('text' in responseData)) {
+      throw new Error('RAG API did not return parsed text');
     }
 
     return {
@@ -169,17 +142,14 @@ export async function parseText({
       source: FileSources.text,
     };
   } catch (error) {
-    logAxiosError({
-      message: '[parseText] RAG API text parsing failed, falling back to native parsing',
-      error,
-    });
-    return parseTextNative(file);
+    logRagError('[parseText] RAG API text parsing failed', error);
+    return nativeFallback();
   }
 }
 
 /**
- * Read only text formats with strict UTF-8 decoding, including across chunk boundaries.
- * Binary documents require a successful specialized extractor instead of this fallback.
+ * Native JavaScript text parsing fallback
+ * Simple text file reading - complex formats handled by RAG API
  * @param file - The uploaded file
  * @returns
  */
@@ -188,38 +158,12 @@ export async function parseTextNative(file: Express.Multer.File): Promise<{
   bytes: number;
   source: string;
 }> {
-  if (!supportsNativeText(file)) {
-    throw extractionError(file);
-  }
-
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  const chunks: string[] = [];
-  let bytes = 0;
-  const decode = (chunk?: Buffer): string => {
-    let text: string;
-    try {
-      text = decoder.decode(chunk, { stream: chunk != null });
-    } catch {
-      throw extractionError(file);
-    }
-    if (BINARY_CONTROL_CHARACTERS.test(text)) {
-      throw extractionError(file);
-    }
-    return text;
-  };
-
-  for await (const chunk of createReadStream(file.path) as AsyncIterable<Buffer>) {
-    const text = decode(chunk);
-    if (bytes === 0 && /^(?:\uFEFF)?(?:%PDF-|\{\\rtf)/.test(text)) {
-      throw extractionError(file);
-    }
-    chunks.push(text);
-    bytes += chunk.length;
-  }
-  chunks.push(decode());
+  const { content: text, bytes } = await readFileAsString(file.path, {
+    fileSize: file.size,
+  });
 
   return {
-    text: chunks.join(''),
+    text,
     bytes,
     source: FileSources.text,
   };

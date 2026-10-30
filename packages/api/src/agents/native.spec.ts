@@ -1,9 +1,9 @@
-import { Readable } from 'node:stream';
 import { Types } from 'mongoose';
-import { CustomOpenAIClient } from '@librechat/agents';
+import { Readable } from 'node:stream';
+import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import type { ServerRequest } from '~/types';
-import { createOpenAIResources } from './native';
 import { IMPORT_COMMONS_IMAGE_TOOL_NAME, SEARCH_COMMONS_IMAGES_TOOL_NAME } from './commons';
+import { createOpenAIResources } from './native';
 
 function fixture() {
   const id = new Types.ObjectId();

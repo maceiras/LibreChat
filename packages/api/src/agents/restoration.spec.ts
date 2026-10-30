@@ -1,6 +1,6 @@
-import { Readable } from 'node:stream';
 import { Types } from 'mongoose';
-import { CustomOpenAIClient } from '@librechat/agents';
+import { Readable } from 'node:stream';
+import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import { FileContext, FileSources } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';

@@ -2,10 +2,10 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { render, screen } from '@testing-library/react';
 import type { TAttachment } from 'librechat-data-provider';
+import { markdownUrlTransform, resolveSandboxAttachment } from '../links';
 import { MessageContext } from '~/Providers';
 import MarkdownLite from '../MarkdownLite';
 import Markdown from '../Markdown';
-import { markdownUrlTransform, resolveSandboxAttachment } from '../links';
 
 jest.mock('../Parts/LogLink', () => ({
   __esModule: true,
@@ -96,33 +96,26 @@ describe('sandbox markdown links', () => {
     );
   });
 
-  it('leaves a missing attachment disabled', () => {
+  it('leaves missing and ambiguous attachments disabled', () => {
     renderWithAttachments(
       <Markdown content="[Missing](sandbox:/mnt/data/missing.pdf)" isLatestMessage={false} />,
       [],
     );
-
     expect(screen.queryByRole('link', { name: 'Missing' })).not.toBeInTheDocument();
     expect(screen.getByText('Missing')).toHaveAttribute('aria-disabled', 'true');
-  });
 
-  it('leaves an ambiguous basename disabled', () => {
     renderWithAttachments(
-      <Markdown
-        content="[Report](sandbox:/mnt/data/current/render.json)"
-        isLatestMessage={false}
-      />,
+      <MarkdownLite content="[Report](sandbox:/mnt/data/current/render.json)" />,
       [
         attachment('file-1', 'first/render.json', '/api/files/download/user-1/file-1'),
         attachment('file-2', 'second/render.json', '/api/files/download/user-1/file-2'),
       ],
     );
-
     expect(screen.queryByRole('link', { name: 'Report' })).not.toBeInTheDocument();
     expect(screen.getByText('Report')).toHaveAttribute('aria-disabled', 'true');
   });
 
-  it('keeps resolution scoped to the attachments supplied by the current message', () => {
+  it('keeps resolution scoped to attachments supplied by the current message', () => {
     const first = attachment('file-1', 'report.pdf', '/api/files/download/user-1/file-1');
     const second = attachment('file-2', 'report.pdf', '/api/files/download/user-1/file-2');
 
@@ -135,10 +128,7 @@ describe('sandbox markdown links', () => {
     expect(markdownUrlTransform('sandbox:/mnt/data/deck.pptx', 'src')).toBe('');
 
     renderWithAttachments(
-      <Markdown
-        content="[Outside](sandbox:/etc/passwd) [Traversal](sandbox:/mnt/data/../secret.txt)"
-        isLatestMessage={false}
-      />,
+      <MarkdownLite content="[Outside](sandbox:/etc/passwd) [Traversal](sandbox:/mnt/data/../secret.txt)" />,
       [],
     );
     expect(screen.queryAllByRole('link')).toHaveLength(0);

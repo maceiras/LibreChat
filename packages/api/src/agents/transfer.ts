@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { Readable, addAbortSignal } from 'node:stream';
-import { CustomOpenAIClient } from '@librechat/agents';
+import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import type { FileListResponse } from 'openai/resources/containers/files/files';
 import type { ReadableStream } from 'node:stream/web';
 

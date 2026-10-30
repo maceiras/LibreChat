@@ -1,8 +1,8 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
-import type { CustomOpenAIClient } from '@librechat/agents';
-import type { ServerRequest } from '~/types';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import type { PrimeSkillFilesParams, SkillFileRecord } from './skillFiles';
+import type { ServerRequest } from '~/types';
 import {
   sha256,
   throwIfAborted,

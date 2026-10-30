@@ -1,15 +1,15 @@
-import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { Readable } from 'node:stream';
-import { promisify } from 'node:util';
 import JSZip from 'jszip';
-import { CustomOpenAIClient } from '@librechat/agents';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
+import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import type { PrimeSkillFilesParams, SkillFileRecord } from './skillFiles';
 import type { ServerRequest } from '~/types';
 import { createOpenAISkillResourcePrimer } from './bundles';
-import type { PrimeSkillFilesParams, SkillFileRecord } from './skillFiles';
 
 const skill: PrimeSkillFilesParams['skill'] = {
   _id: 'skill-1',

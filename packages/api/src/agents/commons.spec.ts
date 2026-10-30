@@ -1,14 +1,14 @@
 import { Types } from 'mongoose';
-import { CustomOpenAIClient } from '@librechat/agents';
-import type { LCTool } from '@librechat/agents';
+import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import type { ToolExecuteBatchRequest, ToolExecuteResult } from '@librechat/agents';
+import type { LCTool } from '@librechat/agents';
 import type { CommonsImage } from '../images/commons';
-import { createToolExecuteHandler } from './handlers';
 import {
   IMPORT_COMMONS_IMAGE_TOOL_NAME,
   SEARCH_COMMONS_IMAGES_TOOL_NAME,
   prepareCommonsTools,
 } from './commons';
+import { createToolExecuteHandler } from './handlers';
 
 const image: CommonsImage = {
   pageId: 42,

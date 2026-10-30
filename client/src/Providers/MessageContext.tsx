@@ -11,6 +11,7 @@ type MessageContext = {
   isSubmitting?: boolean;
   /** Whether this is the latest message in the conversation */
   isLatestMessage?: boolean;
+  /** Files persisted for this message, used to resolve native tool output links. */
   attachments?: TAttachment[];
 };
 

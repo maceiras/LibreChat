@@ -1,9 +1,9 @@
 import { createHmac } from 'node:crypto';
-import { GraphEvents, Providers, StandardGraph, initializeModel } from '@librechat/agents';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import { GraphEvents, Providers, StandardGraph, initializeModel } from '@librechat/agents';
 import type { OpenAIClientOptions } from '@librechat/agents';
-import { prepareOpenAIContainer } from './container';
 import { resolveConfigHeaders } from '~/utils/headers';
+import { prepareOpenAIContainer } from './container';
 
 const clock = 1_800_000_000_000;
 const scope = {
@@ -665,7 +665,12 @@ describe('OpenAI container reuse', () => {
     const session = await prepareOpenAIContainer(s.agent, {
       ...s.params,
       history: [
-        { messageId: 'old-reply', conversationId: scope.conversationId, isCreatedByUser: false },
+        {
+          messageId: 'old-reply',
+          conversationId: scope.conversationId,
+          isCreatedByUser: false,
+          metadata: {},
+        },
       ],
     });
     expect(session.agent.additional_instructions).toContain('starts empty');

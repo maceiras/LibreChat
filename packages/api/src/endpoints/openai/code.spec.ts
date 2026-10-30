@@ -1,5 +1,6 @@
 import { Providers, initializeModel } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
+import type { OpenAIClientOptions } from '@librechat/agents';
 import { getOpenAIConfig } from './config';
 
 describe('OpenAI hosted Code Interpreter', () => {
@@ -9,6 +10,7 @@ describe('OpenAI hosted Code Interpreter', () => {
       const { llmConfig, tools } = getOpenAIConfig('test-key', {
         modelOptions: { model: 'gpt-4.1', code_execution },
       });
+
       expect(tools).toEqual(
         code_execution ? [{ type: 'code_interpreter', container: { type: 'auto' } }] : [],
       );
@@ -23,6 +25,7 @@ describe('OpenAI hosted Code Interpreter', () => {
       modelOptions: { model: 'gpt-4.1', code_execution: false },
       customParams: { paramDefinitions: [{ key: 'code_execution', default: true }] },
     };
+
     expect(
       getOpenAIConfig('key', { ...options, modelOptions: { model: 'gpt-4.1' } }).tools,
     ).toHaveLength(1);
@@ -44,6 +47,7 @@ describe('OpenAI hosted Code Interpreter', () => {
       reverseProxyUrl: 'https://openrouter.ai/api/v1',
       modelOptions: { model: 'openai/gpt-4.1', code_execution: true },
     });
+
     expect(result.tools).toEqual([]);
     expect(result.llmConfig).not.toHaveProperty('code_execution');
     expect(result.llmConfig.modelKwargs ?? {}).not.toHaveProperty('code_execution');
@@ -137,9 +141,10 @@ describe('OpenAI hosted Code Interpreter', () => {
         clientOptions: {
           ...llmConfig,
           configuration: { ...configOptions, fetch },
-        },
+        } as OpenAIClientOptions,
       });
       const result = await model.invoke([new HumanMessage('Calculate six times seven.')]);
+
       expect(result.content).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -163,10 +168,12 @@ describe('OpenAI hosted Code Interpreter', () => {
       const [url, request] = fetch.mock.calls[0];
       expect(String(url)).toBe('https://api.openai.com/v1/responses');
       const body = JSON.parse(request.body);
-      expect(body.tools).toEqual([
-        { type: 'code_interpreter', container: { type: 'auto' } },
-        { type: 'web_search' },
-      ]);
+      expect(body.tools).toEqual(
+        expect.arrayContaining([
+          { type: 'code_interpreter', container: { type: 'auto' } },
+          { type: 'web_search' },
+        ]),
+      );
       expect(body.tool_choice).toBeUndefined();
       expect(body.code_execution).toBeUndefined();
     },

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { CustomOpenAIClient, GraphEvents, Providers } from '@librechat/agents';
+import { GraphEvents, Providers } from '@librechat/agents';
+import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import type {
   EventHandler,
   GraphTools,

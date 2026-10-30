@@ -1,7 +1,7 @@
 import { Constants, EModelEndpoint, tConversationSchema } from 'librechat-data-provider';
 import type { Agent, TConversation, TModelSpec } from 'librechat-data-provider';
-import { getOpenAIConfig } from '~/endpoints/openai/config';
 import type { LoadAddedAgentDeps } from './added';
+import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { loadAddedAgent } from './added';
 
 const deps: LoadAddedAgentDeps = {
@@ -56,7 +56,7 @@ describe('loadAddedAgent native OpenAI parameters', () => {
     jest.clearAllMocks();
   });
 
-  it('preserves the added conversation settings when the primary is ephemeral', async () => {
+  it('preserves conversation settings when the primary agent is ephemeral', async () => {
     const agent = await loadAddedAgent(
       {
         req: request(),
@@ -74,7 +74,7 @@ describe('loadAddedAgent native OpenAI parameters', () => {
     expect(agent?.tools).toEqual(['web_search']);
   });
 
-  it('preserves the added conversation settings in the independently built ephemeral branch', async () => {
+  it('preserves conversation settings in the independently built ephemeral branch', async () => {
     const agent = await loadAddedAgent(
       {
         req: request(),
@@ -94,7 +94,7 @@ describe('loadAddedAgent native OpenAI parameters', () => {
     });
   });
 
-  it('uses the selected model spec preset when the added conversation omits the settings', async () => {
+  it('uses selected model-spec settings when the conversation omits them', async () => {
     const modelSpec: TModelSpec = {
       name: 'parallel-code',
       label: 'Parallel code',
@@ -105,12 +105,8 @@ describe('loadAddedAgent native OpenAI parameters', () => {
         useResponsesApi: true,
       },
     };
-
     const agent = await loadAddedAgent(
-      {
-        req: request([modelSpec]),
-        conversation: conversation({ spec: modelSpec.name }),
-      },
+      { req: request([modelSpec]), conversation: conversation({ spec: modelSpec.name }) },
       deps,
     );
 
@@ -120,7 +116,7 @@ describe('loadAddedAgent native OpenAI parameters', () => {
     });
   });
 
-  it('keeps explicit false values from the added conversation over model spec defaults', async () => {
+  it('keeps explicit false conversation settings over model-spec defaults', async () => {
     const modelSpec: TModelSpec = {
       name: 'parallel-code',
       label: 'Parallel code',
@@ -131,7 +127,6 @@ describe('loadAddedAgent native OpenAI parameters', () => {
         useResponsesApi: true,
       },
     };
-
     const agent = await loadAddedAgent(
       {
         req: request([modelSpec]),
@@ -170,7 +165,7 @@ describe('loadAddedAgent native OpenAI parameters', () => {
     expect(agent?.model_parameters).not.toHaveProperty('useResponsesApi');
   });
 
-  it('does not rewrite model parameters for a persistent added agent', async () => {
+  it('does not rewrite a persistent added agent model parameters', async () => {
     const storedParameters = { ...modelParameters(), useResponsesApi: false };
     const storedAgent: Agent & { versions: Array<{ id: string }> } = {
       ...ephemeralPrimary({
@@ -198,24 +193,18 @@ describe('loadAddedAgent native OpenAI parameters', () => {
     expect((agent as Agent & { version?: number }).version).toBe(1);
   });
 
-  it('enables the real OpenAI Responses Code Interpreter tool from code_execution alone', async () => {
+  it('enables native Code Interpreter through code_execution alone', async () => {
     const agent = await loadAddedAgent(
-      {
-        req: request(),
-        conversation: conversation({ code_execution: true }),
-      },
+      { req: request(), conversation: conversation({ code_execution: true }) },
       deps,
     );
     expect(agent?.model_parameters).toEqual({ code_execution: true });
-    const modelOptions = {
-      ...(agent?.model_parameters as Record<string, unknown>),
-      model: agent?.model,
-    };
 
     const { llmConfig, tools } = getOpenAIConfig('test-key', {
-      modelOptions: modelOptions as NonNullable<
-        NonNullable<Parameters<typeof getOpenAIConfig>[1]>['modelOptions']
-      >,
+      modelOptions: {
+        ...(agent?.model_parameters as Record<string, unknown>),
+        model: agent?.model,
+      } as NonNullable<NonNullable<Parameters<typeof getOpenAIConfig>[1]>['modelOptions']>,
     });
 
     expect(tools).toEqual([{ type: 'code_interpreter', container: { type: 'auto' } }]);

@@ -1,10 +1,30 @@
-import type { GenericTool } from '@librechat/agents';
+import type { GenericTool, SubagentResolveContext } from '@librechat/agents';
+import type { AgentSubagentGraph, TMessage } from 'librechat-data-provider';
+import type { PrimeInvokedSkillsDeps } from './skillFiles';
+import type { ReusableOpenAIContainer } from './container';
 import type { InitializedAgent } from './initialize';
+import type { OpenAIResources } from './native';
+import { collectRestorableFileIds } from './restoration';
+import { prepareOpenAIContainer } from './container';
+
+type OpenAIWorkspaceGraph = {
+  definition: AgentSubagentGraph;
+  memberConfigs: OpenAIWorkspaceAgent[];
+};
+
+/** A deferred subagent resolver, wrapped only after it returns a full agent configuration. */
+export type OpenAILazyWorkspaceDescriptor = {
+  resolve: (context: SubagentResolveContext) => Promise<OpenAIWorkspaceAgent>;
+} & Record<string, unknown>;
 
 /** Initialized run agent with the explicit, preloaded subagent graph used by createRun. */
 export type OpenAIWorkspaceAgent = Omit<InitializedAgent, 'tools'> & {
   tools: GenericTool[];
   subagentAgentConfigs?: OpenAIWorkspaceAgent[];
+  /** Fully initialized members of saved agent teams. */
+  subagentGraphConfigs?: OpenAIWorkspaceGraph[];
+  /** Deferred children are prepared after their existing resolver returns a full configuration. */
+  lazySubagentConfigs?: OpenAILazyWorkspaceDescriptor[];
 };
 
 export interface PrepareOpenAIWorkspacesParams {
@@ -17,8 +37,21 @@ export interface PrepareOpenAIWorkspacesParams {
 function detachedAgent(agent: OpenAIWorkspaceAgent): OpenAIWorkspaceAgent {
   return {
     ...agent,
-    tools: [...agent.tools],
+    tools: [...(agent.tools ?? [])],
     ...(agent.subagentAgentConfigs !== undefined && { subagentAgentConfigs: [] }),
+    ...(agent.subagentGraphConfigs !== undefined && {
+      subagentGraphConfigs: agent.subagentGraphConfigs.map((graph) => ({
+        ...graph,
+        definition: {
+          ...graph.definition,
+          edges: graph.definition.edges.map((edge) => ({ ...edge })),
+        },
+        memberConfigs: [],
+      })),
+    }),
+    ...(agent.lazySubagentConfigs !== undefined && {
+      lazySubagentConfigs: agent.lazySubagentConfigs.map((descriptor) => ({ ...descriptor })),
+    }),
   };
 }
 
@@ -46,6 +79,11 @@ export async function prepareOpenAIWorkspaces({
     for (const child of agent.subagentAgentConfigs ?? []) {
       if (!sourceById.has(child.id)) pending.push(child);
     }
+    for (const graph of agent.subagentGraphConfigs ?? []) {
+      for (const member of graph.memberConfigs) {
+        if (!sourceById.has(member.id)) pending.push(member);
+      }
+    }
   }
 
   const preparedEntries = await Promise.all(
@@ -65,19 +103,162 @@ export async function prepareOpenAIWorkspaces({
     if (source.subagentAgentConfigs === undefined) {
       delete rebuilt.subagentAgentConfigs;
     }
+    if (source.subagentGraphConfigs === undefined) {
+      delete rebuilt.subagentGraphConfigs;
+    }
     rebuiltById.set(id, rebuilt);
   }
 
   for (const [id, source] of sourceById) {
-    if (source.subagentAgentConfigs === undefined) continue;
     const rebuilt = rebuiltById.get(id);
     if (!rebuilt) continue;
-    rebuilt.subagentAgentConfigs = source.subagentAgentConfigs
-      .map((child) => rebuiltById.get(child.id))
-      .filter((child): child is OpenAIWorkspaceAgent => child !== undefined);
+    if (source.subagentAgentConfigs !== undefined) {
+      rebuilt.subagentAgentConfigs = source.subagentAgentConfigs
+        .map((child) => rebuiltById.get(child.id))
+        .filter((child): child is OpenAIWorkspaceAgent => child !== undefined);
+    }
+    if (source.subagentGraphConfigs !== undefined) {
+      rebuilt.subagentGraphConfigs = source.subagentGraphConfigs.map((graph) => ({
+        ...graph,
+        definition: {
+          ...graph.definition,
+          edges: graph.definition.edges.map((edge) => ({ ...edge })),
+        },
+        memberConfigs: graph.memberConfigs
+          .map((member) => rebuiltById.get(member.id))
+          .filter((member): member is OpenAIWorkspaceAgent => member !== undefined),
+      }));
+    }
   }
 
   return agents
     .map((agent) => rebuiltById.get(agent.id))
     .filter((agent): agent is OpenAIWorkspaceAgent => agent !== undefined);
+}
+
+type OpenAIContainerPreparation = Omit<
+  Parameters<typeof prepareOpenAIContainer>[1],
+  'ensureExplicit' | 'history'
+>;
+
+export interface PrepareNativeOpenAIWorkspacesParams {
+  /** Ordered run roots; the first root owns the persisted container session. */
+  agents: readonly OpenAIWorkspaceAgent[];
+  /** Authenticated per-request container inputs, excluding history and explicit creation policy. */
+  container: OpenAIContainerPreparation;
+  /** Current conversation history for the primary agent. */
+  history: TMessage[];
+  /** Current request payload for primary skill priming. */
+  payload: PrimeInvokedSkillsDeps['payload'];
+  /** Native skill/Commons/file restoration preparation, when enabled for the request. */
+  resources?: Pick<OpenAIResources, 'prepare'>;
+}
+
+export interface PreparedNativeOpenAIWorkspaces {
+  container: ReusableOpenAIContainer<OpenAIWorkspaceAgent>;
+  roots: OpenAIWorkspaceAgent[];
+}
+
+function appendResourceInstructions(
+  agent: OpenAIWorkspaceAgent,
+  instructions: string | undefined,
+): OpenAIWorkspaceAgent {
+  if (!instructions) return agent;
+  return {
+    ...agent,
+    additional_instructions: [agent.additional_instructions, instructions]
+      .filter(Boolean)
+      .join('\n\n'),
+  };
+}
+
+function wrapLazyOpenAIWorkspaces(
+  roots: readonly OpenAIWorkspaceAgent[],
+  prepare: (agent: OpenAIWorkspaceAgent, signal: AbortSignal) => Promise<OpenAIWorkspaceAgent>,
+): void {
+  const pending = [...roots];
+  const visited = new WeakSet<OpenAIWorkspaceAgent>();
+  const wrapped = new WeakSet<OpenAILazyWorkspaceDescriptor>();
+  for (let index = 0; index < pending.length; index++) {
+    const agent = pending[index];
+    if (visited.has(agent)) continue;
+    visited.add(agent);
+    pending.push(...(agent.subagentAgentConfigs ?? []));
+    for (const graph of agent.subagentGraphConfigs ?? []) {
+      pending.push(...graph.memberConfigs);
+    }
+    for (const descriptor of agent.lazySubagentConfigs ?? []) {
+      if (wrapped.has(descriptor)) continue;
+      wrapped.add(descriptor);
+      const resolve = descriptor.resolve;
+      descriptor.resolve = async (context) => {
+        const resolved = await resolve(context);
+        const [prepared] = await prepareOpenAIWorkspaces({
+          agents: [resolved],
+          prepare: (child) => prepare(child, context.signal),
+        });
+        const result = prepared ?? resolved;
+        wrapLazyOpenAIWorkspaces([result], prepare);
+        return result;
+      };
+    }
+  }
+}
+
+/**
+ * Prepares native OpenAI containers and provider workspaces for all eagerly known run roots.
+ * Deferred subagents stay lazy, but their existing resolver is wrapped so the returned full
+ * configuration receives the same isolated container, skill, Commons, and restoration setup.
+ */
+export async function prepareNativeOpenAIWorkspaces({
+  agents,
+  container,
+  history,
+  payload,
+  resources,
+}: PrepareNativeOpenAIWorkspacesParams): Promise<PreparedNativeOpenAIWorkspaces> {
+  const [primary, ...additionalRoots] = agents;
+  if (!primary) {
+    throw new Error('Native OpenAI workspace preparation requires a primary agent');
+  }
+
+  const prepareAgent = async (
+    agent: OpenAIWorkspaceAgent,
+    agentHistory: TMessage[],
+    agentPayload: PrimeInvokedSkillsDeps['payload'],
+    signal: AbortSignal,
+  ): Promise<ReusableOpenAIContainer<OpenAIWorkspaceAgent>> => {
+    const hasSkillResources = (agent.accessibleSkillIds?.length ?? 0) > 0;
+    const hasRestorableFiles =
+      agentHistory.length > 0 &&
+      collectRestorableFileIds(agentHistory, container.conversationId).length > 0;
+    const prepared = await prepareOpenAIContainer(agent, {
+      ...container,
+      signal,
+      history: agentHistory,
+      ensureExplicit: resources != null && (hasSkillResources || hasRestorableFiles),
+    });
+    const instructions = await resources?.prepare({
+      container: prepared,
+      agent: prepared.agent,
+      conversationId: container.conversationId,
+      history: agentHistory,
+      payload: agentPayload,
+      signal,
+    });
+    const preparedAgent = appendResourceInstructions(prepared.agent, instructions);
+    return preparedAgent === prepared.agent ? prepared : { ...prepared, agent: preparedAgent };
+  };
+
+  const primaryContainer = await prepareAgent(primary, history, payload, container.signal);
+  const roots = await prepareOpenAIWorkspaces({
+    agents: [primary, ...additionalRoots],
+    prepared: new Map([[primary.id, primaryContainer.agent]]),
+    prepare: async (agent) => (await prepareAgent(agent, [], [], container.signal)).agent,
+  });
+  wrapLazyOpenAIWorkspaces(
+    roots,
+    async (agent, signal) => (await prepareAgent(agent, [], [], signal)).agent,
+  );
+  return { container: primaryContainer, roots };
 }

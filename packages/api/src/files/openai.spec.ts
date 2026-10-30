@@ -8,10 +8,8 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { AIMessageChunk } from '@librechat/agents/langchain/messages';
 import { GraphEvents, Providers, StandardGraph } from '@librechat/agents';
 import type { IMongoFile } from '@librechat/data-schemas';
-import type { ResponseProgress } from 'librechat-data-provider';
 import type { SaveBufferParams } from '~/storage/types';
 import type { ServerRequest } from '~/types';
-import { createResponseProgress } from '../agents/progress';
 import { createOpenAIFileHandler } from './openai';
 
 const File = model<IMongoFile>('OpenAIOutputTest', fileSchema);
@@ -26,14 +24,6 @@ const metadata = {
   thread_id: 'conversation',
   langgraph_node: 'agent=agent',
 };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 describe('Responses container files', () => {
   let directory: string;
@@ -94,8 +84,6 @@ describe('Responses container files', () => {
       return document.toObject();
     });
     const onFile = jest.fn();
-    const onProgress = jest.fn();
-    const onError = jest.fn();
     const previousHandler = { handle: jest.fn() };
     const expiredAt = new Date('2026-10-01');
     const getStrategyFunctions = jest.fn((_source: string) => ({ saveBuffer }));
@@ -105,8 +93,6 @@ describe('Responses container files', () => {
       handler: previousHandler,
       createFile,
       onFile,
-      onProgress,
-      onError,
       getStrategyFunctions,
       getRetentionExpiry: async () => ({ expiredAt }),
     });
@@ -128,8 +114,6 @@ describe('Responses container files', () => {
       invoke,
       createFile,
       onFile,
-      onProgress,
-      onError,
       saveBuffer,
       getStrategyFunctions,
       previousHandler,
@@ -143,11 +127,6 @@ describe('Responses container files', () => {
     await test.invoke();
     expect(test.previousHandler.handle).toHaveBeenCalledTimes(2);
     expect(test.fetch).toHaveBeenCalledTimes(1);
-    expect(test.onProgress).toHaveBeenCalledTimes(1);
-    expect(test.onError).not.toHaveBeenCalled();
-    expect(test.onProgress.mock.invocationCallOrder[0]).toBeLessThan(
-      test.fetch.mock.invocationCallOrder[0],
-    );
     const [url, init] = test.fetch.mock.calls[0];
     expect(String(url)).toBe(
       'https://openai.example/v1/containers/cntr_test/files/cfile_test/content',
@@ -460,11 +439,9 @@ describe('Responses container files', () => {
 
       expect(test.previousHandler.handle).toHaveBeenCalledTimes(1);
       expect(test.fetch).not.toHaveBeenCalled();
-      expect(test.onProgress).not.toHaveBeenCalled();
       expect(test.saveBuffer).not.toHaveBeenCalled();
       expect(test.createFile).not.toHaveBeenCalled();
       expect(test.onFile).not.toHaveBeenCalled();
-      expect(test.onError).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -488,11 +465,9 @@ describe('Responses container files', () => {
 
         expect(test.previousHandler.handle).toHaveBeenCalledTimes(1);
         expect(test.fetch).not.toHaveBeenCalled();
-        expect(test.onProgress).not.toHaveBeenCalled();
         expect(test.saveBuffer).not.toHaveBeenCalled();
         expect(test.createFile).not.toHaveBeenCalled();
         expect(test.onFile).not.toHaveBeenCalled();
-        expect(test.onError).not.toHaveBeenCalled();
       },
     );
 
@@ -532,111 +507,6 @@ describe('Responses container files', () => {
       expect(test.fetch).toHaveBeenCalledTimes(1);
       expect(test.createFile).toHaveBeenCalledTimes(1);
       expect(test.onFile).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe('response progress lifecycle', () => {
-    it('waits for every visible file and reports an incomplete response after a partial failure', async () => {
-      const test = setup();
-      const snapshots: ResponseProgress[] = [];
-      const secondDownload = deferred<Response>();
-      const secondStarted = deferred<void>();
-      let time = 1_000;
-      const progress = createResponseProgress(
-        (snapshot) => {
-          snapshots.push(snapshot);
-        },
-        () => time,
-      );
-      progress.bind(metadata.run_id, new AbortController().signal);
-      await progress.stage('preparing');
-      test.onProgress.mockImplementation(() => progress.stage('files'));
-      test.onError.mockImplementation(() => progress.markIncomplete());
-      test.fetch
-        .mockImplementationOnce(async () => new Response('expired', { status: 404 }))
-        .mockImplementationOnce(() => {
-          secondStarted.resolve();
-          return secondDownload.promise;
-        });
-      test.output.content = [
-        {
-          type: 'text',
-          text: '[Expired](sandbox:/mnt/data/expired.csv) [Ready](sandbox:/mnt/data/ready.csv)',
-          annotations: [
-            { ...citation, file_id: 'cfile_expired', filename: '/mnt/data/expired.csv' },
-            { ...citation, file_id: 'cfile_ready', filename: '/mnt/data/ready.csv' },
-          ],
-        },
-      ];
-
-      const invocation = test.handler.handle(
-        GraphEvents.CHAT_MODEL_END,
-        { output: test.output },
-        {
-          ...metadata,
-          last_agent_id: 'final-agent',
-          hide_sequential_outputs: false,
-        },
-        test.graph,
-      );
-      await secondStarted.promise;
-
-      expect(progress.snapshot()).toMatchObject({ status: 'running' });
-      expect(progress.snapshot()?.endedAt).toBeUndefined();
-      time = 2_000;
-      await progress.stage('responding');
-      expect(progress.snapshot()?.steps.map((step) => step.stage)).toEqual([
-        'preparing',
-        'files',
-        'responding',
-      ]);
-
-      secondDownload.resolve(new Response('a,b\n1,2\n'));
-      await invocation;
-
-      expect(test.onError).toHaveBeenCalledTimes(1);
-      expect(test.onFile).toHaveBeenCalledTimes(1);
-      expect(test.onFile.mock.calls[0][0]).toMatchObject({ filename: 'ready.csv' });
-      expect(progress.snapshot()).toMatchObject({ status: 'running' });
-      time = 3_000;
-      await progress.finish('completed');
-      expect(progress.snapshot()).toMatchObject({ status: 'incomplete', endedAt: 3_000 });
-      expect(snapshots[snapshots.length - 1]).toMatchObject({
-        status: 'incomplete',
-        endedAt: 3_000,
-      });
-    });
-
-    it('keeps cancellation terminal when a file download rejects after abort', async () => {
-      const test = setup();
-      const controller = new AbortController();
-      const downloadStarted = deferred<void>();
-      const progress = createResponseProgress(jest.fn());
-      progress.bind(metadata.run_id, controller.signal);
-      test.graph.signal = controller.signal;
-      test.onProgress.mockImplementation(() => progress.stage('files'));
-      test.onError.mockImplementation(() => progress.markIncomplete());
-      test.fetch.mockImplementation(
-        (_url: string | URL | Request, init?: RequestInit) =>
-          new Promise<Response>((_resolve, reject) => {
-            downloadStarted.resolve();
-            init?.signal?.addEventListener(
-              'abort',
-              () => reject(init.signal?.reason ?? new Error('aborted')),
-              { once: true },
-            );
-          }),
-      );
-
-      const invocation = test.invoke();
-      await downloadStarted.promise;
-      controller.abort();
-      await invocation;
-
-      expect(test.onError).toHaveBeenCalledTimes(1);
-      expect(progress.snapshot()?.status).toBe('cancelled');
-      await progress.finish('completed');
-      expect(progress.snapshot()?.status).toBe('cancelled');
     });
   });
 

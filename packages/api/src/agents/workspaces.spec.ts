@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
-import { prepareOpenAIWorkspaces } from './workspaces';
-import type { OpenAIWorkspaceAgent } from './workspaces';
+import type { EventHandler } from '@librechat/agents';
+import type { OpenAILazyWorkspaceDescriptor, OpenAIWorkspaceAgent } from './workspaces';
+import { prepareNativeOpenAIWorkspaces, prepareOpenAIWorkspaces } from './workspaces';
+import * as containerModule from './container';
 
 function testTool(name: string): DynamicStructuredTool {
   return new DynamicStructuredTool({
@@ -40,7 +42,7 @@ function agent(id: string, tool: string = `${id}-tool`): OpenAIWorkspaceAgent {
     resendFiles: true,
     codeEnvAvailable: false,
     skillAuthoringAvailable: false,
-  };
+  } as unknown as OpenAIWorkspaceAgent;
 }
 
 describe('prepareOpenAIWorkspaces', () => {
@@ -127,6 +129,41 @@ describe('prepareOpenAIWorkspaces', () => {
     expect(second.instructions).not.toBe('prepared:second');
   });
 
+  it('prepares graph members and rebuilds the graph with their isolated workspaces', async () => {
+    const root = agent('root');
+    const member = agent('member');
+    root.subagentGraphConfigs = [
+      {
+        definition: {
+          type: 'team',
+          name: 'Team',
+          description: 'A saved team.',
+          agent_ids: ['root', 'member'],
+          entry_agent_id: 'root',
+          result_agent_id: 'member',
+          edges: [],
+        },
+        memberConfigs: [root, member],
+      },
+    ];
+    const prepare = jest.fn(async (current: OpenAIWorkspaceAgent) => ({
+      ...current,
+      additional_instructions: `workspace:${current.id}`,
+    }));
+
+    const [result] = await prepareOpenAIWorkspaces({ agents: [root], prepare });
+    const members = result.subagentGraphConfigs?.[0]?.memberConfigs;
+
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(members).toEqual([
+      expect.objectContaining({ id: 'root', additional_instructions: 'workspace:root' }),
+      expect.objectContaining({ id: 'member', additional_instructions: 'workspace:member' }),
+    ]);
+    expect(members?.[0]).toBe(result);
+    expect(members?.[1]).not.toBe(member);
+    expect(root.subagentGraphConfigs?.[0]?.memberConfigs).toEqual([root, member]);
+  });
+
   it('detaches the mutable tool list before invoking the preparation callback', async () => {
     const original = agent('primary', 'original-tool');
 
@@ -140,5 +177,54 @@ describe('prepareOpenAIWorkspaces', () => {
 
     expect(original.tools.map(({ name }) => name)).toEqual(['original-tool']);
     expect(result.tools.map(({ name }) => name)).toEqual(['original-tool', 'prepared-tool']);
+  });
+
+  it('prepares a lazy child only after its resolver returns a full configuration', async () => {
+    const primary = agent('primary');
+    const eager = agent('eager');
+    const lazy = agent('lazy');
+    const descriptor: OpenAILazyWorkspaceDescriptor = {
+      resolve: jest.fn(async () => lazy),
+    };
+    primary.lazySubagentConfigs = [descriptor];
+    const prepareContainer = jest.spyOn(containerModule, 'prepareOpenAIContainer');
+    prepareContainer.mockImplementation((async (current: OpenAIWorkspaceAgent) => ({
+      agent: current,
+      id: () => undefined,
+      client: () => undefined,
+      wrapHandler: (handler: EventHandler) => handler,
+      snapshot: () => undefined,
+    })) as never);
+    const resources = {
+      prepare: jest.fn(async ({ agent }: { agent: OpenAIWorkspaceAgent }) => `native:${agent.id}`),
+    };
+    const signal = new AbortController().signal;
+
+    const prepared = await prepareNativeOpenAIWorkspaces({
+      agents: [primary, eager],
+      container: {
+        userId: 'user-1',
+        conversationId: 'conversation-1',
+        messageId: 'message-1',
+        claim: jest.fn(),
+        signal,
+      },
+      history: [],
+      payload: [],
+      resources: resources as never,
+    });
+
+    expect(prepareContainer).toHaveBeenCalledTimes(2);
+    expect(prepared.container.agent.additional_instructions).toBe('native:primary');
+    expect(prepared.roots.map(({ id }) => id)).toEqual(['primary', 'eager']);
+    const preparedDescriptor = prepared.roots[0].lazySubagentConfigs?.[0];
+    expect(preparedDescriptor).toBeDefined();
+
+    const resolved = await preparedDescriptor?.resolve({ signal } as never);
+
+    expect(resolved).toEqual(expect.objectContaining({ id: 'lazy' }));
+    expect(resolved?.additional_instructions).toBe('native:lazy');
+    expect(prepareContainer).toHaveBeenCalledTimes(3);
+    expect(descriptor.resolve).toHaveBeenCalledTimes(1);
   });
 });

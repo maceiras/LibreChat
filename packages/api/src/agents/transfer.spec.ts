@@ -1,5 +1,5 @@
 import { PassThrough, Readable } from 'node:stream';
-import { CustomOpenAIClient } from '@librechat/agents';
+import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import {
   findVerifiedContainerFile,
   listContainerFiles,
