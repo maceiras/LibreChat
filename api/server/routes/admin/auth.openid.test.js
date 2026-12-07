@@ -98,6 +98,7 @@ jest.mock('~/server/middleware', () => {
     validateEmailLogin: pass,
     requireLocalAuth: pass,
     requireJwtAuth: pass,
+    requireAdminPanelSession: pass,
     checkDomainAllowed: pass,
     checkBan: jest.fn(async () => undefined),
   };

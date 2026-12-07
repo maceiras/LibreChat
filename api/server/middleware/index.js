@@ -23,6 +23,7 @@ const requireLdapAuth = require('./requireLdapAuth');
 const abortMiddleware = require('./abortMiddleware');
 const checkInviteUser = require('./checkInviteUser');
 const requireJwtAuth = require('./requireJwtAuth');
+const requireAdminPanelSession = require('./requireAdminPanelSession');
 const {
   requireRumProxyAuth,
   requireTermsAcceptance,
@@ -54,6 +55,7 @@ module.exports = {
   moderateText,
   validateModel,
   requireJwtAuth,
+  requireAdminPanelSession,
   requireRumProxyAuth,
   requireTermsAcceptance,
   requireTermsAcceptanceOnRead,

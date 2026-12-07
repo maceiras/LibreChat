@@ -3,8 +3,8 @@ import React from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { clearTwoFactorSetupToken, persistTwoFactorSetupToken } from 'librechat-data-provider';
+import { SESSION_KEY, postLoginDocumentNavigation } from '~/utils';
 import StartupLayout from '~/routes/Layouts/Startup';
-import { SESSION_KEY } from '~/utils';
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: jest.fn(() => ({
@@ -106,6 +106,19 @@ describe('StartupLayout — redirect race condition', () => {
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/c/abc123'));
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+
+  it('loads the server-rendered admin panel for an already-authenticated arrival', async () => {
+    const replace = jest
+      .spyOn(postLoginDocumentNavigation, 'replace')
+      .mockImplementation(() => undefined);
+    window.history.replaceState({}, '', '/login?redirect_to=%2Feptm-admin%2F');
+
+    const router = createTestRouter('/login?redirect_to=%2Feptm-admin%2F', true);
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/eptm-admin/'));
+    expect(router.state.location.pathname).toBe('/login');
   });
 
   it('leaves the pending redirect alone when authentication completes after mount', async () => {

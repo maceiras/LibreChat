@@ -10,6 +10,7 @@ const mockCapabilities = {
 
 let mockCanAccessAdmin = true;
 let mockCanManageUsers = true;
+let mockHasPanelSession = true;
 let mockAdminUsersDependencies;
 
 const mockGetAppConfig = jest.fn().mockResolvedValue({ marker: 'app-config' });
@@ -27,6 +28,14 @@ const mockRequireJwtAuth = jest.fn((req, res, next) => {
   next();
 });
 
+const mockRequireAdminPanelSession = jest.fn((_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  if (!mockHasPanelSession) {
+    return res.status(401).json({ message: 'Unauthorized' });
+  }
+  next();
+});
+
 const mockRequireCapability = jest.fn((capability) => (_req, res, next) => {
   if (capability === mockCapabilities.ACCESS_ADMIN && !mockCanAccessAdmin) {
     return res.status(403).json({ message: 'Forbidden' });
@@ -37,7 +46,10 @@ const mockRequireCapability = jest.fn((capability) => (_req, res, next) => {
   next();
 });
 
-jest.mock('~/server/middleware', () => ({ requireJwtAuth: mockRequireJwtAuth }));
+jest.mock('~/server/middleware', () => ({
+  requireJwtAuth: mockRequireJwtAuth,
+  requireAdminPanelSession: mockRequireAdminPanelSession,
+}));
 
 jest.mock('~/server/middleware/roles/capabilities', () => ({
   requireCapability: mockRequireCapability,
@@ -109,6 +121,7 @@ describe('admin user routes', () => {
   beforeEach(() => {
     mockCanAccessAdmin = true;
     mockCanManageUsers = true;
+    mockHasPanelSession = true;
   });
 
   it('rejects an unauthenticated deletion before checking permissions', async () => {
@@ -126,6 +139,18 @@ describe('admin user routes', () => {
       .set('authorization', 'Bearer admin');
 
     expect(response.status).toBe(403);
+    expect(mockDeleteUser).not.toHaveBeenCalled();
+  });
+
+  it('requires the same live panel session after bearer authentication', async () => {
+    mockHasPanelSession = false;
+
+    const response = await request(app)
+      .delete(`/api/admin/users/${USER_ID}`)
+      .set('authorization', 'Bearer admin');
+
+    expect(response.status).toBe(401);
+    expect(response.headers['cache-control']).toBe('no-store');
     expect(mockDeleteUser).not.toHaveBeenCalled();
   });
 

@@ -10,7 +10,7 @@ const {
 } = require('@librechat/api');
 const { SystemCapabilities, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
-const { requireJwtAuth } = require('~/server/middleware');
+const { requireJwtAuth, requireAdminPanelSession } = require('~/server/middleware');
 const {
   drainAgentTriggerDeliveriesForUser,
   prepareAgentTriggerUserPurge,
@@ -93,6 +93,6 @@ router.use(requireJwtAuth, requireAdminAccess);
 
 router.get('/', requireReadUsers, handlers.listUsers);
 router.get('/search', requireReadUsers, handlers.searchUsers);
-router.delete('/:id', requireManageUsers, handlers.deleteUser);
+router.delete('/:id', requireAdminPanelSession, requireManageUsers, handlers.deleteUser);
 
 module.exports = router;

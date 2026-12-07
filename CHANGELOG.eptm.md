@@ -7,6 +7,9 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-07
 
+- Require a live LibreChat session, the deployment-wide `ADMIN` role, `access:admin` and
+  two-factor authentication to open the V2 administrator panel. Account deletion also checks
+  that the bearer token belongs to the signed-in administrator and requires `manage:users`.
 - Clear the production npm advisory set by updating DOMPurify, Mongoose,
   React Router, `ws`, i18next, Monaco, Mermaid and their vulnerable transitive
   dependencies. Keep one patched DOMPurify and KaTeX version across workspaces

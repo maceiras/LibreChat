@@ -6,6 +6,8 @@ import {
   peekPostLoginRedirect,
   isSafeRedirect,
   withBasePath,
+  navigatePostLoginRedirect,
+  postLoginDocumentNavigation,
   SESSION_KEY,
 } from '../redirect';
 
@@ -254,6 +256,34 @@ describe('getPostLoginRedirect', () => {
     const params = new URLSearchParams();
     getPostLoginRedirect(params);
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+});
+
+describe('navigatePostLoginRedirect', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('replaces the document for the fixed server-rendered admin panel', () => {
+    const replace = jest
+      .spyOn(postLoginDocumentNavigation, 'replace')
+      .mockImplementation(() => undefined);
+    const navigate = jest.fn();
+
+    navigatePostLoginRedirect('/eptm-admin/', navigate);
+
+    expect(replace).toHaveBeenCalledWith('/eptm-admin/');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps application and lookalike destinations inside the router', () => {
+    const replace = jest
+      .spyOn(postLoginDocumentNavigation, 'replace')
+      .mockImplementation(() => undefined);
+    const navigate = jest.fn();
+
+    navigatePostLoginRedirect('/eptm-admin/settings', navigate);
+
+    expect(replace).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith('/eptm-admin/settings', { replace: true });
   });
 });
 

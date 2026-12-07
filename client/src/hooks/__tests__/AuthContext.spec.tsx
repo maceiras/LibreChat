@@ -27,6 +27,7 @@ import {
   getTTSCacheGeneration,
   clearRetainedFileDeletions,
   takeRetainedFileDeletions,
+  postLoginDocumentNavigation,
 } from '~/utils';
 import {
   chatFilterStatusAtom,
@@ -1335,6 +1336,38 @@ describe('AuthContextProvider: browser setup destination', () => {
     );
     expect(mockNavigate).toHaveBeenLastCalledWith(destination, { replace: true });
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+
+  it('loads the server-rendered admin panel after password sign-in', () => {
+    const replace = jest
+      .spyOn(postLoginDocumentNavigation, 'replace')
+      .mockImplementation(() => undefined);
+    window.history.replaceState({}, '', '/login?redirect_to=%2Feptm-admin%2F');
+    renderProvider();
+
+    act(() => mockCapturedLoginOptions.onSuccess(authenticated));
+    act(() => jest.advanceTimersByTime(100));
+
+    expect(replace).toHaveBeenCalledWith('/eptm-admin/');
+    expect(mockNavigate).not.toHaveBeenCalledWith('/eptm-admin/', { replace: true });
+    replace.mockRestore();
+  });
+
+  it('loads the server-rendered admin panel after 2FA', () => {
+    const replace = jest
+      .spyOn(postLoginDocumentNavigation, 'replace')
+      .mockImplementation(() => undefined);
+    sessionStorage.setItem(SESSION_KEY, '/eptm-admin/');
+    window.history.replaceState({}, '', '/login/2fa?tempToken=challenge');
+    renderProvider();
+
+    act(() =>
+      capturedAuthContext?.completeAuthentication(authenticated.token, authenticated.user as never),
+    );
+
+    expect(replace).toHaveBeenCalledWith('/eptm-admin/');
+    expect(mockNavigate).not.toHaveBeenCalledWith('/eptm-admin/', { replace: true });
+    replace.mockRestore();
   });
 
   it('retains the destination through mandatory 2FA enrollment and reload', () => {

@@ -111,6 +111,12 @@ jest.mock('~/server/middleware', () => ({
   validateEmailLogin: jest.fn((req, res, next) => next()),
   requireLocalAuth: jest.fn((req, res, next) => next()),
   requireJwtAuth: jest.fn((req, res, next) => next()),
+  requireAdminPanelSession: jest.fn((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    res.locals.panelSessionUserId = 'panel-user-id';
+    res.locals.panelSessionId = 'panel-session-id';
+    next();
+  }),
   checkDomainAllowed: jest.fn((req, res, next) => next()),
 }));
 
@@ -164,6 +170,17 @@ describe('admin auth OpenID refresh route', () => {
       refreshToken: 'new-admin-refresh',
       user: { id: 'user-id', email: 'admin@example.com' },
       expiresAt: 1234567890,
+    });
+  });
+
+  it('returns only the stable live panel binding identifiers', async () => {
+    const response = await request(app).get('/api/admin/panel-session');
+
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toEqual({
+      userId: 'panel-user-id',
+      sessionId: 'panel-session-id',
     });
   });
 

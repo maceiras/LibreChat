@@ -300,6 +300,7 @@ it.each([
   '/api/admin/langfuse/connection/test',
   '/api/admin/skills/sync/credentials/github',
   '/api/admin/code-environments/worker-123/pairings',
+  '/api/admin/panel-session',
   '/api/code-environments/pairings',
   '/api/code-environments/setup/complete',
   '/api/channels/workspaces/apps',

@@ -178,6 +178,13 @@ router.get('/verify', middleware.requireJwtAuth, requireAdminAccess, (req, res) 
   res.status(200).json({ user });
 });
 
+router.get('/panel-session', middleware.requireAdminPanelSession, (_req, res) => {
+  res.status(200).json({
+    userId: res.locals.panelSessionUserId,
+    sessionId: res.locals.panelSessionId,
+  });
+});
+
 router.get('/oauth/openid/check', (req, res) => {
   const openidConfig = getOptionalOpenIdConfig();
   if (!openidConfig) {

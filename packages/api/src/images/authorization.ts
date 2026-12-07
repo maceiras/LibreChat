@@ -17,6 +17,7 @@ import {
   isTwoFactorEnrollmentRequired,
   TOKEN_RETIREMENT_FIELDS,
 } from '~/auth/twoFactor';
+import { getSignedRefreshCredential } from '~/auth/signedCredential';
 
 const MAX_URL_LENGTH = 2048;
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
@@ -170,22 +171,6 @@ function parseImagePath(originalUrl: string, basePath: string): ImagePath | null
   };
 }
 
-function getSignedCredential(token: string | undefined): TwoFactorTokenCredential | null {
-  const secret = process.env.JWT_REFRESH_SECRET;
-  if (!token || !secret) {
-    return null;
-  }
-  try {
-    const payload = jwt.verify(token, secret) as JwtPayload;
-    return typeof payload.id === 'string' && OBJECT_ID_PATTERN.test(payload.id)
-      ? { userId: payload.id, issuedAt: payload.iat, issuedAtMs: payload.issuedAtMs }
-      : null;
-  } catch (error) {
-    logger.warn('[imageAuthorization] Invalid signed user token', error);
-    return null;
-  }
-}
-
 function getSignedOpenIdUserId(
   token: string | undefined,
   refreshToken: string,
@@ -274,7 +259,7 @@ async function authenticateRequest(
     return session ? openIdAuth : { status: 'invalid' };
   }
 
-  const credential = getSignedCredential(refreshToken);
+  const credential = getSignedRefreshCredential(refreshToken);
   if (!credential) {
     return { status: 'invalid' };
   }

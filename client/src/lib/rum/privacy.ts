@@ -25,7 +25,7 @@ const CREDENTIAL_ROUTES = [
   /\/api\/(?:auth|keys|api-keys)(?:\/|$)/i,
   /\/api\/user\/(?:verify|email)(?:\/|$)/i,
   /\/api\/user\/(?:plugins|delete)\/?$/i,
-  /\/api\/admin\/(?:login|oauth|config)(?:\/|$)/i,
+  /\/api\/admin\/(?:login|oauth|config|panel-session)(?:\/|$)/i,
   /\/api\/admin\/langfuse\/connection(?:\/|$)/i,
   /\/api\/admin\/skills\/sync\/credentials(?:\/|$)/i,
   /\/api\/admin\/code-environments\/[^/]+\/pairings\/?$/i,

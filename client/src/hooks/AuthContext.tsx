@@ -29,6 +29,7 @@ import {
   isSafeRedirect,
   setTTSCacheOwner,
   getPostLoginRedirect,
+  navigatePostLoginRedirect,
   clearPostLoginRedirect,
   persistRedirectToSession,
   clearComposerDraftStorage,
@@ -180,7 +181,7 @@ const AuthContextProvider = ({
           return;
         }
 
-        navigate(finalRedirect, { replace: true });
+        navigatePostLoginRedirect(finalRedirect, navigate);
       }, 50),
     [navigate, setUser, setQueriesEnabled],
   );
@@ -294,7 +295,7 @@ const AuthContextProvider = ({
       openFileDeletionRetention();
       setTTSCacheOwner(authenticatedUser.id);
       setPullRequestSessionOwner(authenticatedUser.id);
-      navigate(redirect, { replace: true });
+      navigatePostLoginRedirect(redirect, navigate);
     },
     [navigate, setQueriesEnabled, setUser],
   );

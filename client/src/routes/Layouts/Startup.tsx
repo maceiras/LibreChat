@@ -6,6 +6,7 @@ import {
   setDocumentTitle,
   getPostLoginRedirect,
   isRequiredTwoFactorSetupRoute,
+  navigatePostLoginRedirect,
 } from '~/utils';
 import { TranslationKeys, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
@@ -52,7 +53,7 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
     }
     const destination =
       getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
-    navigateRef.current(destination, { replace: true });
+    navigatePostLoginRedirect(destination, navigateRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only by design; see comment above
   }, []);
 

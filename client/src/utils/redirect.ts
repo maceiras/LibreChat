@@ -2,6 +2,12 @@ import { readTwoFactorSetupToken } from 'librechat-data-provider';
 
 export const REDIRECT_PARAM = 'redirect_to';
 export const SESSION_KEY = 'post_login_redirect_to';
+export const ADMIN_PANEL_PATH = '/eptm-admin/';
+export const postLoginDocumentNavigation = {
+  replace(destination: string): void {
+    window.location.replace(destination);
+  },
+};
 
 /** Matches `/login` as a full path segment, with optional basename prefix (e.g. `/librechat/login/2fa`) */
 const LOGIN_PATH_RE = /(?:^|\/)login(?:\/|$)/;
@@ -114,6 +120,23 @@ export function getPostLoginRedirect(searchParams: URLSearchParams): string | nu
   const target = peekPostLoginRedirect(searchParams);
   dropStoredRedirect();
   return target;
+}
+
+/**
+ * The administrator panel is rendered by the server outside the React router. A router
+ * transition would leave the SPA mounted on a path it cannot render, so this one fixed,
+ * validated destination replaces the document. Every application destination keeps the
+ * in-router hand-off that preserves loaded state.
+ */
+export function navigatePostLoginRedirect(
+  destination: string,
+  navigate: (path: string, options: { replace: true }) => void,
+): void {
+  if (destination === ADMIN_PANEL_PATH) {
+    postLoginDocumentNavigation.replace(destination);
+    return;
+  }
+  navigate(destination, { replace: true });
 }
 
 /** Drops a pending destination, so a later sign-in starts from a clean slate. */

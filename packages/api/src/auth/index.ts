@@ -34,6 +34,8 @@ export * from './login';
 export * from './enrollment';
 export * from './gates';
 export * from './share';
+export * from './signedCredential';
+export * from './panelSession';
 export * from './limiter';
 export * from './tempuser';
 export * from './resetRequest';
