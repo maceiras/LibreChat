@@ -68,9 +68,16 @@ const handlers = createSchedulesHandlers({
     // modified-count, which reads 0 for an already-permanent or already-held file.
     const unique = [...new Set(fileIds)];
     await methods.extendFilesTTL(unique, SCHEDULE_FILE_HOLD, { user: userId });
-    const files = await methods.getFiles({ file_id: { $in: unique }, user: userId }, null, {
-      file_id: 1,
-    });
+    const files = await methods.getFiles(
+      {
+        file_id: { $in: unique },
+        user: userId,
+        'storageOperations.deletionPending': { $ne: true },
+        'storageOperations.deleting': { $exists: false },
+      },
+      null,
+      { file_id: 1 },
+    );
     const present = (files ?? []).length;
     if (present !== unique.length) {
       throw new Error(`attachment retention incomplete: ${present}/${unique.length} files exist`);

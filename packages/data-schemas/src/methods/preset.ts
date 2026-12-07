@@ -1,5 +1,14 @@
 import type { Model } from 'mongoose';
+import type { IMongoFile } from '~/types';
+import { getTenantId } from '~/config/tenantContext';
 import logger from '~/config/winston';
+
+export class PresetFileUnavailableError extends Error {
+  constructor() {
+    super('One or more preset files are unavailable');
+    this.name = 'PresetFileUnavailableError';
+  }
+}
 
 interface IPreset {
   user?: string;
@@ -8,6 +17,7 @@ interface IPreset {
   defaultPreset?: boolean;
   tools?: (string | { pluginKey?: string })[];
   updatedAt?: Date;
+  file_ids?: string[];
   [key: string]: unknown;
 }
 
@@ -142,9 +152,35 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
   > {
     try {
       const Preset = mongoose.models.Preset as Model<IPreset>;
+      const File = mongoose.models.File as Model<IMongoFile>;
       const setter: Record<string, unknown> = { $set: {} };
       const { user: _unusedUser, ...cleanPreset } = preset;
       const update: Record<string, unknown> = { presetId, ...cleanPreset };
+      const fileIds = Array.isArray(cleanPreset.file_ids)
+        ? [
+            ...new Set(
+              cleanPreset.file_ids.filter(
+                (fileId): fileId is string => typeof fileId === 'string' && fileId.length > 0,
+              ),
+            ),
+          ]
+        : [];
+      const unavailableFileIds = async (): Promise<string[]> => {
+        if (fileIds.length === 0) return [];
+        const available = new Set(
+          await File.distinct('file_id', {
+            file_id: { $in: fileIds },
+            user,
+            tenantId: getTenantId() ?? null,
+            'storageOperations.deletionPending': { $ne: true },
+            'storageOperations.deleting': { $exists: false },
+          }),
+        );
+        return fileIds.filter((fileId) => !available.has(fileId));
+      };
+      if ((await unavailableFileIds()).length > 0) {
+        throw new PresetFileUnavailableError();
+      }
       if (preset.tools && Array.isArray(preset.tools)) {
         update.tools =
           (preset.tools as Array<string | { pluginKey?: string }>)
@@ -171,11 +207,23 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       }
 
       setter.$set = update;
-      return await Preset.findOneAndUpdate({ presetId, user }, setter, {
+      const saved = await Preset.findOneAndUpdate({ presetId, user }, setter, {
         new: true,
         upsert: true,
       });
+      const unavailable = await unavailableFileIds();
+      if (unavailable.length > 0) {
+        /* Pulling only the unavailable ids is safe against concurrent preset
+         * edits: it neither replaces their fields nor deletes their document. */
+        await Preset.updateOne(
+          { _id: saved._id, file_ids: { $in: unavailable } },
+          { $pullAll: { file_ids: unavailable } },
+        );
+        throw new PresetFileUnavailableError();
+      }
+      return saved;
     } catch (error) {
+      if (error instanceof PresetFileUnavailableError) throw error;
       logger.error('[savePreset] Error saving preset', error);
       return { message: 'Error saving preset' };
     }

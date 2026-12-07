@@ -33,6 +33,9 @@ router.post('/', configMiddleware, filterPresetContent, async (req, res) => {
     const preset = await savePreset(req.user.id, update);
     res.status(201).json(preset);
   } catch (error) {
+    if (error?.name === 'PresetFileUnavailableError') {
+      return res.status(409).send(error.message);
+    }
     logger.error('[/presets] error saving preset', error);
     res.status(500).send('There was an error when saving the preset');
   }

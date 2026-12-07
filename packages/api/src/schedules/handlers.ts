@@ -825,6 +825,17 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       await respondToReplay(created);
       return;
     }
+    /* Publication closes the preflight-to-insert deletion race: if cleanup
+     * claimed a file after the first hold, this post-insert guard fails and
+     * the exact unarmed revision is removed. If cleanup claims after this
+     * guard, its authoritative reference scan sees the schedule. */
+    if (created.file_ids?.length && !(await retainFiles(created.file_ids, user.id))) {
+      await deps.methods
+        .deleteUnarmedSchedule(id, user.id, created.configRevision ?? 0)
+        .catch(() => null);
+      res.status(500).json({ error: 'Failed to retain schedule attachments' });
+      return;
+    }
     // FRESH insert (this attempt owns the row) from here down; compensation is safe.
     //
     // POST-INSERT barrier re-check. The admission check at the top of this handler
@@ -1131,6 +1142,20 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         return;
       }
       res.status(404).json({ error: 'Schedule not found' });
+      return;
+    }
+    if (parsed.data.file_ids?.length && !(await retainFiles(parsed.data.file_ids, user.id))) {
+      const priorFileIds = existing.file_ids;
+      await deps.methods
+        .updateScheduleById(
+          schedule.id,
+          user.id,
+          priorFileIds == null ? {} : { file_ids: priorFileIds },
+          priorFileIds == null ? { file_ids: 1 } : undefined,
+          { expectedConfigRevision: schedule.configRevision },
+        )
+        .catch(() => null);
+      res.status(500).json({ error: 'Failed to retain schedule attachments' });
       return;
     }
     res.json(toWireSchedule(schedule, limits));

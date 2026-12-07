@@ -554,7 +554,7 @@ export async function sweepExpiredFiles(
           ? undefined
           : async (): Promise<void> => {
               let ambiguousProviderIdCheck = Promise.resolve(false);
-              if (checkOpenAIStorage(file.source)) {
+              if (file.source != null && checkOpenAIStorage(file.source)) {
                 ambiguousProviderIdCheck =
                   file._id == null || !hasAmbiguousProviderFileId
                     ? Promise.resolve(true)

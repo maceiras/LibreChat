@@ -189,4 +189,14 @@ describe('preset content filtering', () => {
 
     expect(response.body).toEqual([storedPreset]);
   });
+
+  it('reports file deletion admission conflicts instead of a successful save', async () => {
+    const error = new Error('One or more preset files are unavailable');
+    error.name = 'PresetFileUnavailableError';
+    mockSavePreset.mockRejectedValue(error);
+
+    const response = await request(app).post('/api/presets').send({ presetId: 'preset-1' });
+    expect(response.status).toBe(409);
+    expect(response.text).toBe('One or more preset files are unavailable');
+  });
 });
