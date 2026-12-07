@@ -7,6 +7,10 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-07
 
+- Clear the production npm advisory set by updating DOMPurify, Mongoose,
+  React Router, `ws`, i18next, Monaco, Mermaid and their vulnerable transitive
+  dependencies. Keep one patched DOMPurify and KaTeX version across workspaces
+  while upstream consumers retain older exact dependency ranges.
 - Merge LibreChat v0.8.9 with the EPTM PDF upload policy, OpenAI Code
   Interpreter workspaces and generated-file downloads.
 - Backport upstream GPT-6.2 Sol support (LibreChat-AI/LibreChat#18444) for
@@ -22,6 +26,10 @@ backend and client regression suites passed. The API loaded the EPTM config
 and seven skills on disposable MongoDB and returned both Sol presets to an
 authenticated test user. The MCP name migration replaced the legacy index, and
 the EPTM index provisioner completed twice against the same test database.
+
+The remediated graph installs cleanly with npm 11.13 and reports zero production
+advisories. Package builds, frontend TypeScript and the focused sanitizer,
+translation and Mermaid compatibility suites pass.
 
 ## 2026-10-30
 

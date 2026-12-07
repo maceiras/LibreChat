@@ -31,8 +31,10 @@ type BarProps = React.ComponentProps<typeof BarComponent>;
    on every render, which makes `localize`, and every hook memoized on it, look unstable. */
 jest.mock('react-i18next', () => {
   const actual = jest.requireActual<typeof import('react-i18next')>('react-i18next');
-  const t = (key: TranslationKeys, options?: TOptions) =>
-    jest.requireActual<typeof import('~/locales/i18n')>('~/locales/i18n').default.t(key, options);
+  const t = (key: TranslationKeys, options?: TOptions) => {
+    const i18n = jest.requireActual<typeof import('~/locales/i18n')>('~/locales/i18n').default;
+    return options === undefined ? i18n.t(key) : i18n.t(key, options);
+  };
   return {
     ...actual,
     useTranslation: () => ({
