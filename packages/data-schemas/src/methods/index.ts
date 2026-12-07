@@ -133,6 +133,7 @@ import { createPresetMethods, type PresetMethods } from './preset';
 /* Tier 2 — Moderate (service deps injected) */
 import { createConversationTagMethods, type ConversationTagMethods } from './conversationTag';
 import { createConversationImportMethods, type ConversationImportMethods } from './import';
+import { createSearchMethods, type SearchMethods } from './search';
 import {
   createMessageMethods,
   CLIENT_MESSAGE_SELECT,
@@ -346,6 +347,7 @@ export type AllMethods = PermissionPrincipalStorage &
   PresetMethods &
   ConversationTagMethods &
   ConversationImportMethods &
+  SearchMethods &
   MessageMethods &
   ConversationMethods &
   ChatProjectMethods &
@@ -602,6 +604,7 @@ export function createMethods(
     /* Tier 2 */
     ...createConversationTagMethods(mongoose),
     ...createConversationImportMethods(mongoose),
+    ...createSearchMethods(mongoose),
     ...messageMethods,
     ...conversationMethods,
     ...createChatProjectMethods(mongoose),
@@ -678,6 +681,7 @@ export type {
   PresetMethods,
   ConversationTagMethods,
   ConversationImportMethods,
+  SearchMethods,
   MessageMethods,
   ParentSubagentTaskRecord,
   ParentSubagentThreadRecord,

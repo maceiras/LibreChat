@@ -406,12 +406,14 @@ export async function revokeUserCodeEnvironmentWorkers({
   appConfig,
   readSecret = readCodeBridgeSecret,
   fetchImpl,
+  throwOnFailure = false,
 }: {
   mongoose: typeof import('mongoose');
   userId: string;
   appConfig: AppConfig;
   readSecret?: (name: string) => string | undefined;
   fetchImpl?: CodeBridgeFetch;
+  throwOnFailure?: boolean;
 }): Promise<number> {
   const environments = await createMethods(mongoose).findCodeEnvironmentsByCreator(userId);
   const controlPlanes =
@@ -463,6 +465,7 @@ export async function revokeUserCodeEnvironmentWorkers({
     }),
   );
   let revoked = 0;
+  let failed = 0;
   for (const [index, result] of results.entries()) {
     const target = targets[index];
     if (result.status === 'fulfilled') {
@@ -484,6 +487,7 @@ export async function revokeUserCodeEnvironmentWorkers({
     const failureMessage = (
       result.reason instanceof Error ? result.reason.message : 'Worker revocation failed'
     ).slice(0, 500);
+    failed += 1;
     await CodeEnvironment?.updateOne(
       { _id: target._id },
       { $set: { revocationLastError: failureMessage } },
@@ -491,6 +495,11 @@ export async function revokeUserCodeEnvironmentWorkers({
     logger.error(
       `[code-environments] worker revocation failed during committed user deletion: ${userId}`,
       result.reason,
+    );
+  }
+  if (throwOnFailure && failed > 0) {
+    throw new Error(
+      `Failed to revoke ${failed} code environment worker${failed === 1 ? '' : 's'}; reconciliation is pending`,
     );
   }
   return revoked;

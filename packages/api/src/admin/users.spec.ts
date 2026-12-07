@@ -58,8 +58,9 @@ function createReqRes(
 
 function createDeps(overrides: Partial<AdminUsersDeps> = {}): AdminUsersDeps {
   return {
-    findUsers: jest.fn().mockResolvedValue([]),
+    findUsers: jest.fn().mockResolvedValue([mockUser()]),
     countUsers: jest.fn().mockResolvedValue(0),
+    deleteUserSearchIndexes: jest.fn().mockResolvedValue(undefined),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),
     isAgentTriggerUserDeletionOwner: jest.fn().mockResolvedValue(true),
     cancelAgentTriggerUserDeletion: jest.fn().mockResolvedValue(true),
@@ -139,7 +140,7 @@ describe('createAdminUsersHandlers', () => {
     });
 
     it('returns empty list when no users', async () => {
-      const deps = createDeps();
+      const deps = createDeps({ findUsers: jest.fn().mockResolvedValue([]) });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status, json } = createReqRes();
 
@@ -424,7 +425,7 @@ describe('createAdminUsersHandlers', () => {
       const deps = createDeps();
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status, json } = createReqRes({
-        params: { id: userId.toString() },
+        params: { id: userId.toString().toUpperCase() },
         user: { _id: userId, role: 'admin' },
       });
 
@@ -439,7 +440,7 @@ describe('createAdminUsersHandlers', () => {
       const targetId = new Types.ObjectId().toString();
       const deps = createDeps({
         findUsers: jest.fn().mockResolvedValue([mockUser({ role: SystemRoles.ADMIN })]),
-        countUsers: jest.fn().mockResolvedValue(1),
+        countUsers: jest.fn().mockResolvedValue(0),
       });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status, json } = createReqRes({ params: { id: targetId } });
@@ -449,7 +450,19 @@ describe('createAdminUsersHandlers', () => {
       expect(status).toHaveBeenCalledWith(400);
       expect(json).toHaveBeenCalledWith({ error: 'Cannot delete the last admin user' });
       expect(deps.deleteUserById).not.toHaveBeenCalled();
-      expect(deps.countUsers).toHaveBeenCalledWith({ role: SystemRoles.ADMIN });
+      expect(deps.countUsers).toHaveBeenCalledWith({
+        role: SystemRoles.ADMIN,
+        agentTriggerDeletionStartedAt: { $exists: false },
+      });
+      expect(
+        jest.mocked(deps.beginAgentTriggerUserDeletion).mock.invocationCallOrder[0],
+      ).toBeLessThan(jest.mocked(deps.countUsers).mock.invocationCallOrder[0]);
+      expect(deps.cancelAgentTriggerUserDeletion).toHaveBeenCalledWith(
+        targetId,
+        expect.any(Date),
+        expect.any(String),
+      );
+      expect(eraseUserData).not.toHaveBeenCalled();
     });
 
     it('allows deleting an admin when other admins exist', async () => {
@@ -513,6 +526,7 @@ describe('createAdminUsersHandlers', () => {
       );
       const deps = createDeps({
         deleteConfig: jest.fn().mockResolvedValue({ principalId: validUserId }),
+        findUsers: jest.fn().mockResolvedValue([mockUser({ tenantId: 'tenant-a' })]),
         invalidateConfigCaches,
       });
       const { req, res, status } = createReqRes({
@@ -576,6 +590,27 @@ describe('createAdminUsersHandlers', () => {
       expect(jest.mocked(eraseUserData).mock.invocationCallOrder[0]).toBeLessThan(
         jest.mocked(deps.deleteUserById).mock.invocationCallOrder[0],
       );
+      expect(jest.mocked(eraseUserData).mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(deps.deleteUserSearchIndexes).mock.invocationCallOrder[0],
+      );
+      expect(jest.mocked(deps.deleteUserSearchIndexes).mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(deps.deleteUserById).mock.invocationCallOrder[0],
+      );
+    });
+
+    it('keeps the account retryable when strict search erasure fails', async () => {
+      const deps = createDeps({
+        deleteUserSearchIndexes: jest.fn().mockRejectedValue(new Error('Meili unavailable')),
+      });
+      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+
+      await createAdminUsersHandlers(deps).deleteUser(req, res);
+
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith({ error: 'Failed to delete user' });
+      expect(deps.deleteUserById).not.toHaveBeenCalled();
+      expect(deps.cancelAgentTriggerUserDeletion).toHaveBeenCalled();
+      expect(deps.cancelAgentTriggerUserPurge).toHaveBeenCalled();
     });
 
     it('keeps the user, and releases the fence, when the erasure cascade fails', async () => {
@@ -689,13 +724,8 @@ describe('createAdminUsersHandlers', () => {
       expect(eraseUserData).not.toHaveBeenCalled();
     });
 
-    it('returns success even when cascade cleanup partially fails', async () => {
-      const result: UserDeleteResult = {
-        deletedCount: 1,
-        message: 'User was deleted successfully.',
-      };
+    it('keeps the account retryable when deleting personal config fails', async () => {
       const deps = createDeps({
-        deleteUserById: jest.fn().mockResolvedValue(result),
         deleteConfig: jest.fn().mockRejectedValue(new Error('cleanup failed')),
       });
       const handlers = createAdminUsersHandlers(deps);
@@ -703,8 +733,10 @@ describe('createAdminUsersHandlers', () => {
 
       await handlers.deleteUser(req, res);
 
-      expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ message: 'User was deleted successfully.' });
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith({ error: 'Failed to delete user' });
+      expect(deps.deleteUserById).not.toHaveBeenCalled();
+      expect(deps.cancelAgentTriggerUserDeletion).toHaveBeenCalled();
     });
 
     it('preserves code environment records when revocation marking fails', async () => {
@@ -712,7 +744,7 @@ describe('createAdminUsersHandlers', () => {
         revokeUserCodeEnvironmentWorkers: jest.fn().mockRejectedValue(new Error('mongo down')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
 
       await handlers.deleteUser(req, res);
 
@@ -721,9 +753,13 @@ describe('createAdminUsersHandlers', () => {
         attemptId: jest.mocked(deps.beginAgentTriggerUserDeletion).mock.calls[0][2],
       });
       expect(deps.deleteUserCodeEnvironments).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'ACCOUNT_CLEANUP_INCOMPLETE' }),
+      );
     });
 
-    it('does not cascade when user is not found', async () => {
+    it('skips post-commit cleanup when the user document could not be removed', async () => {
       const result: UserDeleteResult = { deletedCount: 0, message: '' };
       const deps = createDeps({ deleteUserById: jest.fn().mockResolvedValue(result) });
       const handlers = createAdminUsersHandlers(deps);
@@ -732,7 +768,6 @@ describe('createAdminUsersHandlers', () => {
       await handlers.deleteUser(req, res);
 
       expect(status).toHaveBeenCalledWith(404);
-      expect(deps.deleteConfig).not.toHaveBeenCalled();
       expect(deps.deleteUserCodeEnvironments).not.toHaveBeenCalled();
       expect(deps.deleteAclEntries).not.toHaveBeenCalled();
       expect(deps.purgeAgentTriggerDeliveriesForUser).not.toHaveBeenCalled();
@@ -851,7 +886,9 @@ describe('createAdminUsersHandlers', () => {
       await handlers.deleteUser(req, res);
 
       expect(status).toHaveBeenCalledWith(500);
-      expect(json).toHaveBeenCalledWith({ error: 'Failed to delete user' });
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'ACCOUNT_CLEANUP_INCOMPLETE' }),
+      );
       expect(deps.deleteUserById).toHaveBeenCalledWith(validUserId, {
         startedAt: jest.mocked(deps.beginAgentTriggerUserDeletion).mock.calls[0][1],
         attemptId: jest.mocked(deps.beginAgentTriggerUserDeletion).mock.calls[0][2],

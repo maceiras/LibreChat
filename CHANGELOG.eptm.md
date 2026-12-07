@@ -7,6 +7,13 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-07
 
+- V2 enables authenticated administrator account deletion with the `manage:users`
+  capability. Concurrent deletions exclude administrators already being removed
+  from the last-admin check. Deletion waits for Meilisearch to remove the user's
+  conversations and messages before removing the MongoDB user record. The API
+  reports any outstanding cleanup after account removal. The route, deletion
+  handler, worker revocation and search cleanup tests passed.
+
 - Merge LibreChat v0.8.9 with the EPTM PDF upload policy, OpenAI Code
   Interpreter workspaces and generated-file downloads.
 - Backport upstream GPT-6.2 Sol support (LibreChat-AI/LibreChat#18444) for

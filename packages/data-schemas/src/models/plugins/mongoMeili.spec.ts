@@ -140,6 +140,37 @@ describe('Meilisearch Mongoose plugin', () => {
     mockWaitForTask.mockReset().mockResolvedValue({ status: 'succeeded' });
   });
 
+  test('strictly deletes one user from an index and waits for the deletion task', async () => {
+    const Model = createDynamicMeiliModel(`UserErasure${Date.now()}`);
+    const userId = '0123456789abcdef01234567';
+
+    await Model.deleteUserFromMeili(userId);
+
+    expect(mockDeleteDocuments).toHaveBeenCalledWith({ filter: `user = "${userId}"` });
+    expect(mockWaitForTask).toHaveBeenCalledWith(1, { timeOutMs: 10_000, intervalMs: 100 });
+  });
+
+  test('treats an absent index as an already-complete user erasure', async () => {
+    const Model = createDynamicMeiliModel(`MissingUserErasure${Date.now()}`);
+    mockDeleteDocuments.mockRejectedValueOnce({ code: 'index_not_found' });
+
+    await expect(Model.deleteUserFromMeili('0123456789abcdef01234567')).resolves.toBeUndefined();
+
+    expect(mockDeleteDocuments).toHaveBeenCalledWith({
+      filter: 'user = "0123456789abcdef01234567"',
+    });
+    expect(mockWaitForTask).not.toHaveBeenCalled();
+  });
+
+  test('rejects user erasure when the Meili deletion task fails', async () => {
+    const Model = createDynamicMeiliModel(`FailedUserErasure${Date.now()}`);
+    mockWaitForTask.mockResolvedValueOnce({ status: 'failed', error: { code: 'internal' } });
+
+    await expect(Model.deleteUserFromMeili('0123456789abcdef01234567')).rejects.toThrow(
+      'Meili user erasure task 1 ended with failed',
+    );
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });

@@ -72,6 +72,8 @@ export interface AdminUsersDeps {
     options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
   ) => Promise<IUser[]>;
   countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
+  /** Removes the target's indexed conversations and messages before the user retry anchor. */
+  deleteUserSearchIndexes: AllMethods['deleteUserSearchIndexes'];
   beginAgentTriggerUserDeletion: (
     userId: string,
     startedAt: Date,
@@ -141,6 +143,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
   const {
     findUsers,
     countUsers,
+    deleteUserSearchIndexes,
     beginAgentTriggerUserDeletion,
     isAgentTriggerUserDeletionOwner,
     cancelAgentTriggerUserDeletion,
@@ -247,24 +250,17 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
     let erasureDeps: UserErasureDeps | undefined;
 
     try {
-      const { id } = req.params as { id: string };
-      targetUserId = id;
-
-      if (!isValidObjectIdString(id)) {
+      const { id: rawId } = req.params as { id: string };
+      if (!isValidObjectIdString(rawId)) {
         return res.status(400).json({ error: 'Invalid user ID format' });
       }
+      // String-owned records and search indexes use the canonical Mongo ID.
+      const id = rawId.toLowerCase();
+      targetUserId = id;
 
       const callerId = req.user?._id?.toString() ?? req.user?.id;
-      if (callerId === id) {
+      if (callerId?.toLowerCase() === id) {
         return res.status(403).json({ error: 'Cannot delete your own account' });
-      }
-
-      const [targetUser] = await findUsers({ _id: id }, ERASURE_TARGET_FIELDS, { limit: 1 });
-      if (targetUser?.role === SystemRoles.ADMIN) {
-        const adminCount = await countUsers({ role: SystemRoles.ADMIN });
-        if (adminCount <= 1) {
-          return res.status(400).json({ error: 'Cannot delete the last admin user' });
-        }
       }
 
       triggerDeletionFence = new Date();
@@ -281,33 +277,54 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         triggerDeletionFence = undefined;
         return res.status(404).json({ error: 'User not found' });
       }
-      await prepareAgentTriggerUserPurge(id, triggerDeletionFence, targetUser?.tenantId);
+      const [targetUser] = await findUsers({ _id: id }, ERASURE_TARGET_FIELDS, { limit: 1 });
+      if (!targetUser) {
+        throw new Error('Could not load fenced account for erasure');
+      }
+      if (targetUser.role === SystemRoles.ADMIN) {
+        // Concurrent removals must each leave an administrator outside every deletion fence.
+        const remaining = await countUsers({
+          role: SystemRoles.ADMIN,
+          agentTriggerDeletionStartedAt: { $exists: false },
+        });
+        if (remaining === 0) {
+          await cancelAgentTriggerUserDeletion(id, triggerDeletionFence, deletionAttempt.id);
+          return res.status(400).json({ error: 'Cannot delete the last admin user' });
+        }
+      }
+      await prepareAgentTriggerUserPurge(id, triggerDeletionFence, targetUser.tenantId);
       await drainAgentTriggerDeliveriesForUser(id);
 
-      await cancelSubagentTasks?.(id, targetUser?.tenantId);
+      await cancelSubagentTasks?.(id, targetUser.tenantId);
       scheduleSuspensionToken = randomUUID();
       if (!(await quiesceUserSchedules(id, scheduleSuspensionToken))) {
         throw new Error('Scheduled executions could not be confirmed stopped');
       }
-      await stopUserGenerations(id, targetUser?.tenantId, generationJobs);
+      await stopUserGenerations(id, targetUser.tenantId, generationJobs);
 
       const erasure = await resolveErasure({
         id,
-        role: targetUser?.role,
-        tenantId: targetUser?.tenantId,
-        idOnTheSource: targetUser?.idOnTheSource ?? null,
+        role: targetUser.role,
+        tenantId: targetUser.tenantId,
+        idOnTheSource: targetUser.idOnTheSource ?? null,
         profile: targetUser,
       });
       erasureDeps = erasure.deps;
       await eraseUserData(
         {
           userId: id,
-          tenantId: targetUser?.tenantId,
+          tenantId: targetUser.tenantId,
           checkpointer: erasure.checkpointer,
           deletionAttemptId: deletionAttempt.id,
         },
         erasureDeps,
       );
+      await deleteUserSearchIndexes(id);
+      const profiles = invalidatingConfigStore(
+        { deleteConfig },
+        { invalidateConfigCaches, tenantId: targetUser.tenantId, logPrefix: '[adminUsers]' },
+      );
+      await profiles.deleteConfig(PrincipalType.USER, id);
       const deletionFence = { startedAt: triggerDeletionFence, attemptId: deletionAttempt.id };
       const result = await deletionAttempt.commit(() => deleteUserById(id, deletionFence));
 
@@ -336,25 +353,10 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         codeEnvironmentCleanupSafe = false;
         logger.error('[adminUsers] failed to revoke code environment workers:', id, error);
       }
-      await purgeAgentTriggerDeliveriesForUser(id);
-
-      if (targetUser?.role === SystemRoles.ADMIN) {
-        const remaining = await countUsers({ role: SystemRoles.ADMIN });
-        if (remaining === 0) {
-          logger.error(
-            `[adminUsers] CRITICAL: last admin deleted via race condition, user: ${id}. ` +
-              'Manual DB intervention required to restore an ADMIN user.',
-          );
-        }
-      }
 
       const objectId = new Types.ObjectId(id);
-      const profiles = invalidatingConfigStore(
-        { deleteConfig },
-        { invalidateConfigCaches, tenantId: req.user?.tenantId, logPrefix: '[adminUsers]' },
-      );
       const cleanupResults = await Promise.allSettled([
-        profiles.deleteConfig(PrincipalType.USER, id),
+        purgeAgentTriggerDeliveriesForUser(id),
         ...(codeEnvironmentCleanupSafe ? [deleteUserCodeEnvironments(objectId)] : []),
         deleteAclEntries({ principalType: PrincipalType.USER, principalId: objectId }),
         deletePasskeysByUser(id),
@@ -364,10 +366,12 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
           logger.error('[adminUsers] cascade cleanup failed for user:', id, r.reason);
         }
       }
-      await invalidateCodeEnvironmentConfigCache(targetUser?.tenantId).catch((error: unknown) => {
+      await invalidateCodeEnvironmentConfigCache(targetUser.tenantId).catch((error: unknown) => {
         logger.error('[adminUsers] code environment cache invalidation failed:', id, error);
       });
-
+      if (!codeEnvironmentCleanupSafe || cleanupResults.some((r) => r.status === 'rejected')) {
+        throw new Error('Post-deletion cleanup incomplete');
+      }
       return res.status(200).json({ message: result.message || 'User deleted successfully' });
     } catch (error) {
       /** Restore before releasing the fence, as the self-service flow does. */
@@ -404,7 +408,13 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
           logger.error('[adminUsers] failed to release trigger deletion fence:', fenceError);
         }
       }
-      logger.error('[adminUsers] deleteUser error:', error);
+      logger.error('[adminUsers] deleteUser error:', targetUserId, error);
+      if (userDeleted) {
+        return res.status(500).json({
+          code: 'ACCOUNT_CLEANUP_INCOMPLETE',
+          error: 'Account removed with cleanup outstanding',
+        });
+      }
       return res.status(500).json({ error: 'Failed to delete user' });
     }
   }
