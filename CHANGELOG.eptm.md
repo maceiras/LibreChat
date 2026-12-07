@@ -14,6 +14,8 @@ and compatibility, limitations, and validation notes when available.
 - Add `npm run provision:v0.8.9-indexes` for deployments using
   `MONGO_AUTO_INDEX=false`. It creates the declared indexes for subagent output,
   skill deletion and upload tracking, and tool approvals.
+- Cover both PDF upload paths in the route tests so content inspection uses
+  the destination selected by the page-count policy.
 
 The API and frontend builds, workspace typechecks, PDF routing and focused
 backend and client regression suites passed. The API loaded the EPTM config

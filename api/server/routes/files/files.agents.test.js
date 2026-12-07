@@ -48,11 +48,15 @@ jest.mock('sharp', () =>
   })),
 );
 
-jest.mock('@librechat/api', () => ({
-  ...jest.requireActual('@librechat/api'),
-  authorizePdfPageRouting: jest.fn(),
-  refreshS3FileUrls: jest.fn(),
-}));
+jest.mock('@librechat/api', () => {
+  const actual = jest.requireActual('@librechat/api');
+  return {
+    ...actual,
+    assertUploadContentAllowed: jest.fn(actual.assertUploadContentAllowed),
+    authorizePdfPageRouting: jest.fn(),
+    refreshS3FileUrls: jest.fn(),
+  };
+});
 
 jest.mock('~/cache', () => ({
   getLogStores: jest.fn(() => ({
@@ -75,6 +79,7 @@ jest.mock('fs', () => {
 
 const { processAgentFileUpload } = require('~/server/services/Files/process');
 const {
+  assertUploadContentAllowed,
   authorizePdfPageRouting,
   UninspectableFileError,
   SpreadsheetBusyError,
@@ -632,6 +637,80 @@ describe('File Routes - Agent Files Endpoint', () => {
       );
       expect(processAgentFileUpload).not.toHaveBeenCalled();
     });
+
+    /* The PDF.js suite covers the real 9/10-page boundary. This route test isolates the
+     * ordering contract between that policy decision and content preflight. */
+    it.each([
+      [9, false, undefined, 400],
+      [10, true, EToolResources.context, 200],
+    ])(
+      'runs extracted-text preflight against the effective destination for a %i-page ordinary PDF',
+      async (_pageCount, routedToText, expectedToolResource, expectedStatus) => {
+        authorizePdfPageRouting.mockImplementationOnce(async ({ metadata }) => {
+          if (!routedToText) {
+            return false;
+          }
+          metadata.tool_resource = EToolResources.context;
+          return true;
+        });
+        const readFile = jest
+          .spyOn(fs, 'readFile')
+          .mockResolvedValueOnce(Buffer.from([0, 255, 0, 80, 68, 70]));
+        const testApp = createAppWithUser(
+          authorId,
+          SystemRoles.USER,
+          {
+            fileConfig: {
+              endpoints: {
+                openAI: {
+                  defaultLLMDeliveryPath: { overrides: { 'application/pdf': 'provider' } },
+                },
+              },
+            },
+            filters: {
+              files: {
+                pii: {
+                  fields: ['extracted_text'],
+                  uninspectable: 'block',
+                },
+              },
+            },
+          },
+          { originalname: 'report.pdf', mimetype: 'application/pdf' },
+        );
+
+        try {
+          const response = await request(testApp).post('/files').send({
+            endpoint: 'openAI',
+            message_file: true,
+            file_id: uuidv4(),
+          });
+
+          expect(response.status).toBe(expectedStatus);
+          expect(assertUploadContentAllowed).toHaveBeenCalledTimes(1);
+          expect(assertUploadContentAllowed.mock.calls[0][0].toolResource).toBe(
+            expectedToolResource,
+          );
+          if (routedToText) {
+            expect(processAgentFileUpload).toHaveBeenCalledWith(
+              expect.objectContaining({
+                metadata: expect.objectContaining({ tool_resource: EToolResources.context }),
+              }),
+            );
+          } else {
+            expect(response.body).toEqual({
+              error: 'content_filter_uninspectable',
+              message: 'Submitted file content could not be inspected before processing.',
+              source: 'file',
+              field: 'extracted_text',
+            });
+            expect(processAgentFileUpload).not.toHaveBeenCalled();
+          }
+        } finally {
+          readFile.mockRestore();
+        }
+      },
+    );
 
     it('should allow file upload to agent for agent author', async () => {
       // Create an agent owned by authorId
