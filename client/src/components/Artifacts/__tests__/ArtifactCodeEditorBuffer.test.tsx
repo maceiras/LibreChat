@@ -34,6 +34,8 @@ jest.mock('@monaco-editor/react', () => ({
   },
 }));
 
+jest.mock('~/lib/monaco/setup', () => ({}));
+
 jest.mock('~/Providers', () => ({
   useArtifactsContext: () => ({ isSubmitting: false }),
 }));

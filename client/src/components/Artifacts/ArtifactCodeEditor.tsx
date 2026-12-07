@@ -22,6 +22,7 @@ import { normalizeArtifactType } from '~/utils/artifacts';
 import { getResponseStatus } from '~/utils/errors';
 import { useArtifactsContext } from '~/Providers';
 import { useEditArtifact } from '~/data-provider';
+import '~/lib/monaco/setup';
 
 /** Monaco's font size, in baseline pixels. */
 const EDITOR_FONT_SIZE = 13;

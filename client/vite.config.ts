@@ -52,6 +52,32 @@ const QUERY_DEVTOOLS_CHUNK_MODULES = [
   'node_modules/is-what',
 ];
 
+const MONACO_DOMPURIFY_IMPORT = './dompurify/dompurify.js';
+const MONACO_DOM_SANITIZE_SUFFIX = '/monaco-editor/esm/vs/base/browser/domSanitize.js';
+const MONACO_DOMPURIFY_SHIM = path.resolve(import.meta.dirname, 'src/lib/monaco/dompurify.ts');
+
+/**
+ * Monaco copies a particular DOMPurify release into its ESM sources. Package-manager overrides
+ * only replace Monaco's declared dependency, not that copied module. Redirect the one import from
+ * Monaco's DOM sanitizer to LibreChat's maintained, dedicated DOMPurify instance instead.
+ */
+export function monacoDomPurifyResolver(): Plugin {
+  return {
+    name: 'monaco-dompurify-resolver',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      const normalizedImporter = importer?.replaceAll('\\', '/');
+      if (
+        source === MONACO_DOMPURIFY_IMPORT &&
+        normalizedImporter?.endsWith(MONACO_DOM_SANITIZE_SUFFIX)
+      ) {
+        return MONACO_DOMPURIFY_SHIM;
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig(({ command }) => ({
   base: '',
   server: {
@@ -76,6 +102,7 @@ export default defineConfig(({ command }) => ({
   envPrefix: ['VITE_', 'SCRIPT_', 'DOMAIN_', 'ALLOW_', 'REACT_APP_THEME_'],
   plugins: [
     sandpackConsoleIsolation(),
+    monacoDomPurifyResolver(),
     react(),
     {
       name: 'node-polyfills-shims-resolver',
@@ -129,6 +156,11 @@ export default defineConfig(({ command }) => ({
           'assets/rum.*.js',
           'assets/locale-*.js',
           'assets/query-devtools*.js',
+          /** Monaco is already behind the Artifacts lazy boundary. Its editor and language
+           * workers are larger than the precache ceiling and, like the previous CDN runtime,
+           * should be fetched only when the editor opens. */
+          'assets/code-editor*.js',
+          'assets/*worker*.js',
         ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         /**
@@ -220,11 +252,17 @@ export default defineConfig(({ command }) => ({
   ],
   optimizeDeps: {
     rolldownOptions: { plugins: [sandpackConsoleIsolation()] },
+    /** Monaco must stay in Vite's source graph so the DOMPurify resolver also covers dev. */
+    exclude: ['monaco-editor'],
     include: [
       'vite-plugin-node-polyfills/shims/buffer',
       'vite-plugin-node-polyfills/shims/process',
       'vite-plugin-node-polyfills/shims/global',
     ],
+  },
+  worker: {
+    /** Worker bundles use a separate plugin container. Keep any Monaco code there on the shim. */
+    plugins: () => [monacoDomPurifyResolver()],
   },
   publicDir: command === 'serve' ? './public' : false,
   css: {

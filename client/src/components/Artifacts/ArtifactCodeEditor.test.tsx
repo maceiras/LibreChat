@@ -44,6 +44,8 @@ jest.mock('@monaco-editor/react', () => ({
   },
 }));
 
+jest.mock('~/lib/monaco/setup', () => ({}));
+
 jest.mock('~/Providers/EditorContext', () => {
   const ReactModule = jest.requireActual<typeof import('react')>('react');
   const actual = jest.requireActual<typeof import('~/Providers/EditorContext')>(
