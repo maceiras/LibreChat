@@ -697,39 +697,14 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
   /**
    * Disable all validation — this is an artifact viewer/editor, not an IDE.
    * Note: these are global Monaco settings that affect all editor instances on the page.
-   * The `as unknown` cast is required because monaco-editor v0.55 types `.languages.typescript`
-   * as `{ deprecated: true }` while the runtime API is fully functional.
+   * Monaco 0.58 exposes language features as top-level namespaces; the old
+   * `languages.typescript` compatibility placeholder has no runtime implementation.
    */
   const handleBeforeMount = useCallback((monaco: Monaco) => {
     monaco.editor.defineTheme(HIGH_CONTRAST_LIGHT_EDITOR_THEME, highContrastLightEditorTheme);
     monaco.editor.defineTheme(HIGH_CONTRAST_DARK_EDITOR_THEME, highContrastDarkEditorTheme);
 
-    const { typescriptDefaults, javascriptDefaults, JsxEmit } = monaco.languages
-      .typescript as unknown as {
-      typescriptDefaults: {
-        setDiagnosticsOptions: (o: {
-          noSemanticValidation: boolean;
-          noSyntaxValidation: boolean;
-        }) => void;
-        setCompilerOptions: (o: {
-          allowNonTsExtensions: boolean;
-          allowJs: boolean;
-          jsx: number;
-        }) => void;
-      };
-      javascriptDefaults: {
-        setDiagnosticsOptions: (o: {
-          noSemanticValidation: boolean;
-          noSyntaxValidation: boolean;
-        }) => void;
-        setCompilerOptions: (o: {
-          allowNonTsExtensions: boolean;
-          allowJs: boolean;
-          jsx: number;
-        }) => void;
-      };
-      JsxEmit: { React: number };
-    };
+    const { typescriptDefaults, javascriptDefaults, JsxEmit } = monaco.typescript;
     const diagnosticsOff = { noSemanticValidation: true, noSyntaxValidation: true };
     const compilerBase = { allowNonTsExtensions: true, allowJs: true, jsx: JsxEmit.React };
     typescriptDefaults.setDiagnosticsOptions(diagnosticsOff);
