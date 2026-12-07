@@ -156,10 +156,11 @@ export default defineConfig(({ command }) => ({
           'assets/rum.*.js',
           'assets/locale-*.js',
           'assets/query-devtools*.js',
-          /** Monaco is already behind the Artifacts lazy boundary. Its editor and language
-           * workers are larger than the precache ceiling and, like the previous CDN runtime,
-           * should be fetched only when the editor opens. */
+          /** Monaco and Mermaid are already behind lazy boundaries. Their editor, language
+           * worker and diagram chunks exceed the precache ceiling and should be fetched only
+           * when the corresponding surface opens. */
           'assets/code-editor*.js',
+          'assets/mermaid*.js',
           'assets/*worker*.js',
         ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,

@@ -11,6 +11,9 @@ and compatibility, limitations, and validation notes when available.
   React Router, `ws`, i18next, Monaco, Mermaid and their vulnerable transitive
   dependencies. Keep one patched DOMPurify and KaTeX version across workspaces
   while upstream consumers retain older exact dependency ranges.
+- Self-host Monaco 0.58 and its language workers, route its vendored sanitizer
+  import through maintained DOMPurify, and keep the large editor and Mermaid
+  chunks outside the service-worker precache until those surfaces open.
 - Merge LibreChat v0.8.9 with the EPTM PDF upload policy, OpenAI Code
   Interpreter workspaces and generated-file downloads.
 - Backport upstream GPT-6.2 Sol support (LibreChat-AI/LibreChat#18444) for
@@ -28,8 +31,10 @@ authenticated test user. The MCP name migration replaced the legacy index, and
 the EPTM index provisioner completed twice against the same test database.
 
 The remediated graph installs cleanly with npm 11.13 and reports zero production
-advisories. Package builds, frontend TypeScript and the focused sanitizer,
-translation and Mermaid compatibility suites pass.
+advisories. Package and production frontend builds, frontend TypeScript and the
+focused sanitizer, translation, Mermaid and editor compatibility suites pass.
+A native Chrome smoke rendered and edited JavaScript with language completions
+while loading every Monaco resource locally and making no external requests.
 
 ## 2026-10-30
 
