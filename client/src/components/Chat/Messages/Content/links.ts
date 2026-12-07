@@ -35,7 +35,7 @@ export const markdownUrlTransform = (value: string, key: string): string =>
 
 export const resolveSandboxAttachment = (
   href: string,
-  attachments?: TAttachment[],
+  attachments?: readonly TAttachment[],
 ): TAttachment | undefined => {
   const artifactPath = getSandboxArtifactPath(href);
   if (!artifactPath || !attachments?.length) {

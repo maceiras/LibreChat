@@ -1,9 +1,25 @@
 # EPTM Changelog — LibreChat
 
 This changelog tracks changes specific to our fork, integrated into `local_main`.
-Current base: LibreChat `v0.8.8` (`e8f3be086`). Entries are listed newest first.
+Current base: LibreChat `v0.8.9` (`d4e85d220`). Entries are listed newest first.
 Features are grouped by integration date, with commit references, behavior changes,
 and compatibility, limitations, and validation notes when available.
+
+## 2026-12-07
+
+- Merge LibreChat v0.8.9 with the EPTM PDF upload policy, OpenAI Code
+  Interpreter workspaces and generated-file downloads.
+- Backport upstream GPT-6.2 Sol support (LibreChat-AI/LibreChat#18444) for
+  Responses routing, reasoning controls, summarization and usage accounting.
+- Add `npm run provision:v0.8.9-indexes` for deployments using
+  `MONGO_AUTO_INDEX=false`. It creates the declared indexes for subagent output,
+  skill deletion and upload tracking, and tool approvals.
+
+The API and frontend builds, workspace typechecks, PDF routing and focused
+backend and client regression suites passed. The API loaded the EPTM config
+and seven skills on disposable MongoDB and returned both Sol presets to an
+authenticated test user. The MCP name migration replaced the legacy index, and
+the EPTM index provisioner completed twice against the same test database.
 
 ## 2026-10-30
 

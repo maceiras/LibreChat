@@ -3,7 +3,7 @@ import { RecoilRoot } from 'recoil';
 import { render, screen } from '@testing-library/react';
 import type { TAttachment } from 'librechat-data-provider';
 import { markdownUrlTransform, resolveSandboxAttachment } from '../links';
-import { MessageContext } from '~/Providers';
+import { MediaContext } from '~/Providers';
 import MarkdownLite from '../MarkdownLite';
 import Markdown from '../Markdown';
 
@@ -51,9 +51,7 @@ const attachment = (file_id: string, filename: string, filepath: string): TAttac
 const renderWithAttachments = (children: React.ReactNode, attachments: TAttachment[]) =>
   render(
     <RecoilRoot>
-      <MessageContext.Provider value={{ messageId: 'message-1', isExpanded: true, attachments }}>
-        {children}
-      </MessageContext.Provider>
+      <MediaContext.Provider value={{ attachments }}>{children}</MediaContext.Provider>
     </RecoilRoot>,
   );
 

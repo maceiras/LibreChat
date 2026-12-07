@@ -2,6 +2,8 @@ import { createContext, useContext } from 'react';
 import type { TAttachment } from 'librechat-data-provider';
 
 type MediaContext = {
+  /** Files produced by the current turn, used to resolve sandbox download links. */
+  attachments?: readonly TAttachment[];
   /**
    * The turn's attachments, addressable by the filename a markdown image
    * names them with. A model that writes `![DTI](5_dti.png)` is referring to

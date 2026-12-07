@@ -1,35 +1,29 @@
 import { memo, Suspense, useMemo } from 'react';
-import { useRecoilValue } from 'recoil';
-import { Constants } from 'librechat-data-provider';
+import { Thinking } from '@librechat/chat/components';
 import { Alert, DelayedRender } from '@librechat/client';
+import { Constants, parseThinkingContent } from 'librechat-data-provider';
+import {
+  EmptyText,
+  CollapsibleText,
+  ToolCallLimitNotice,
+  Container,
+} from '@librechat/chat/components';
 import type { TMessage } from 'librechat-data-provider';
 import type { TMessageContentProps, TDisplayProps } from '~/common';
+import AttachmentRecoveryActions from '~/components/Messages/Content/Error/recovery';
+import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useSmoothStreaming from '~/hooks/Messages/useSmoothStreaming';
+import { useAttachments, useLocalize, useOnline } from '~/hooks';
 import Error from '~/components/Messages/Content/Error';
-import ToolCallLimitNotice from './ToolCallLimitNotice';
-import CollapsibleText from './Parts/CollapsibleText';
-import { useMessageContext } from '~/Providers';
-import EmptyText from './Parts/EmptyText';
+import { buildAttachmentsByName, cn } from '~/utils';
+import { MediaContext } from '~/Providers';
 import MarkdownLite from './MarkdownLite';
 import EditMessage from './EditMessage';
-import Thinking from './Parts/Thinking';
-import { useLocalize } from '~/hooks';
-import Container from './Container';
 import Markdown from './Markdown';
-import { cn } from '~/utils';
-import store from '~/store';
 
 const ERROR_CONNECTION_TEXT = 'Error connecting to server, try refreshing the page.';
 const DELAYED_ERROR_TIMEOUT = 5500;
 const UNFINISHED_DELAY = 250;
-
-const parseThinkingContent = (text: string) => {
-  const thinkingMatch = text.match(/:::thinking([\s\S]*?):::/);
-  return {
-    thinkingContent: thinkingMatch ? thinkingMatch[1].trim() : '',
-    regularContent: thinkingMatch ? text.replace(/:::thinking[\s\S]*?:::/, '').trim() : text,
-  };
-};
 
 const LoadingFallback = () => (
   <div className="mb-[0.625rem]">
@@ -48,7 +42,7 @@ const ErrorBox = ({
     role="alert"
     aria-live="assertive"
     className={cn(
-      'rounded-xl border border-status-error-border bg-status-error-subtle p-3 text-sm text-text-secondary',
+      'border-status-error-border bg-status-error-subtle text-text-secondary rounded-xl border p-3 text-sm',
       className,
     )}
   >
@@ -58,6 +52,7 @@ const ErrorBox = ({
 
 const ConnectionError = ({ message }: { message?: TMessage }) => {
   const localize = useLocalize();
+  const online = useOnline();
 
   return (
     <Suspense fallback={<LoadingFallback />}>
@@ -69,9 +64,10 @@ const ConnectionError = ({ message }: { message?: TMessage }) => {
           <Alert
             variant="error"
             icon={false}
-            className="mt-2 text-text-secondary shadow-sm transition-all"
+            elevation="raised"
+            className="text-text-secondary mt-2 transition-all"
           >
-            {localize('com_ui_error_connection')}
+            {localize(online ? 'com_ui_error_connection' : 'com_ui_error_offline')}
           </Alert>
         </Container>
       </DelayedRender>
@@ -92,15 +88,16 @@ export const ErrorMessage = ({
     <Container message={message}>
       <ErrorBox className={className}>
         <Error text={text} message={message} />
+        <AttachmentRecoveryActions text={text} messageId={message?.messageId} />
       </ErrorBox>
     </Container>
   );
 };
 
-const DisplayMessage = ({ text, isCreatedByUser, message, showCursor }: TDisplayProps) => {
-  const { isSubmitting = false, isLatestMessage = false } = useMessageContext();
-  const enableUserMsgMarkdown = useRecoilValue(store.enableUserMsgMarkdown);
-  const collapseLongUserMessages = useRecoilValue(store.collapseLongUserMessages);
+export const DisplayMessage = ({ text, isCreatedByUser, message, showCursor }: TDisplayProps) => {
+  const { useMessage, useUserTextPreferences } = useMessagePartsHost();
+  const { isSubmitting = false, isLatestMessage = false } = useMessage();
+  const { enableUserMsgMarkdown, collapseLongUserMessages } = useUserTextPreferences();
   const smoothStreaming = useSmoothStreaming();
 
   // The word fade itself indicates streaming, so the trailing block cursor
@@ -125,7 +122,7 @@ const DisplayMessage = ({ text, isCreatedByUser, message, showCursor }: TDisplay
       <CollapsibleText enabled={isCreatedByUser && collapseLongUserMessages}>
         <div
           className={cn(
-            'markdown prose message-content dark:prose-invert light w-full break-words',
+            'markdown prose message-content light w-full break-words',
             isSubmitting && 'submitting',
             showCursorState && text.length > 0 && 'result-streaming',
             isCreatedByUser && !enableUserMsgMarkdown && 'whitespace-pre-wrap',
@@ -175,6 +172,15 @@ const MessageContent = ({
 }: TMessageContentProps) => {
   const { message } = props;
   const { messageId } = message;
+  const { attachments } = useAttachments({
+    messageId,
+    attachments: message.attachments,
+  });
+  const attachmentsByName = useMemo(() => buildAttachmentsByName(attachments), [attachments]);
+  const media = useMemo(
+    () => ({ attachments, attachmentsByName }),
+    [attachments, attachmentsByName],
+  );
 
   const { thinkingContent, regularContent } = useMemo(() => parseThinkingContent(text), [text]);
   const showRegularCursor = useMemo(() => isLast && isSubmitting, [isLast, isSubmitting]);
@@ -200,7 +206,7 @@ const MessageContent = ({
   }
 
   return (
-    <>
+    <MediaContext.Provider value={media}>
       {thinkingContent.length > 0 && (
         <Thinking key={`thinking-${messageId}`}>{thinkingContent}</Thinking>
       )}
@@ -211,7 +217,7 @@ const MessageContent = ({
         {...props}
       />
       {unfinishedMessage}
-    </>
+    </MediaContext.Provider>
   );
 };
 
