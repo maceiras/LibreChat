@@ -74,6 +74,7 @@ interface _DocumentWithMeiliIndex extends Document {
 export type DocumentWithMeiliIndex = _DocumentWithMeiliIndex & IConversation & Partial<IMessage>;
 
 export interface SchemaWithMeiliMethods extends Model<DocumentWithMeiliIndex> {
+  deleteUserFromMeili(userId: string): Promise<void>;
   syncWithMeili(): Promise<void>;
   getSyncProgress(): Promise<SyncProgress>;
   processSyncBatch(
@@ -129,6 +130,9 @@ const meiliWriteMaxAttempts = 3;
 const meiliRetryBaseDelayMs = 250;
 const meiliVersionReconcileMaxAttempts = 3;
 const completeDetachedOperation: CallbackWithoutResultAndOptionalError = () => undefined;
+
+const isMissingMeiliIndex = (error: unknown): boolean =>
+  (error as { code?: string } | null)?.code === 'index_not_found';
 
 const retryDetachedMeiliWrite = async (
   operation: () => Promise<unknown>,
@@ -436,6 +440,35 @@ const createMeiliMongooseModel = ({
   };
 
   class MeiliMongooseModel {
+    /**
+     * Removes every indexed document owned by one user and waits for MeiliSearch to apply the
+     * filter deletion. This does not read MongoDB, so an interrupted account deletion can retry
+     * after the conversation and message rows are already gone.
+     */
+    static async deleteUserFromMeili(this: SchemaWithMeiliMethods, userId: string): Promise<void> {
+      let deletion;
+      try {
+        deletion = await index.deleteDocuments({ filter: `user = "${userId}"` });
+      } catch (error) {
+        if (isMissingMeiliIndex(error)) {
+          return;
+        }
+        throw error;
+      }
+
+      const task = await client.waitForTask(deletion.taskUid, {
+        timeOutMs: meiliRequestTimeoutMs,
+        intervalMs: 100,
+      });
+      if (task.status === 'succeeded') {
+        return;
+      }
+      if (task.status === 'failed' && isMissingMeiliIndex(task.error)) {
+        return;
+      }
+      throw new Error(`Meili user erasure task ${deletion.taskUid} ended with ${task.status}`);
+    }
+
     /**
      * Get the current sync progress
      */

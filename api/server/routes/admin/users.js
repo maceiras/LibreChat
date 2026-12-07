@@ -54,11 +54,12 @@ const resolveErasure = createErasureResolver({
 
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
 const requireReadUsers = requireCapability(SystemCapabilities.READ_USERS);
-// const requireManageUsers = requireCapability(SystemCapabilities.MANAGE_USERS);
+const requireManageUsers = requireCapability(SystemCapabilities.MANAGE_USERS);
 
 const handlers = createAdminUsersHandlers({
   findUsers: db.findUsers,
   countUsers: db.countUsers,
+  deleteUserSearchIndexes: db.deleteUserSearchIndexes,
   beginAgentTriggerUserDeletion: db.beginAgentTriggerUserDeletion,
   isAgentTriggerUserDeletionOwner: db.isAgentTriggerUserDeletionOwner,
   cancelAgentTriggerUserDeletion: db.cancelAgentTriggerUserDeletion,
@@ -71,6 +72,7 @@ const handlers = createAdminUsersHandlers({
       mongoose,
       userId,
       appConfig: await getAppConfig({ baseOnly: true }),
+      throwOnFailure: true,
     }),
   deleteUserById: db.deleteUserById,
   deleteUserCodeEnvironments: db.deleteUserCodeEnvironments,
@@ -91,6 +93,6 @@ router.use(requireJwtAuth, requireAdminAccess);
 
 router.get('/', requireReadUsers, handlers.listUsers);
 router.get('/search', requireReadUsers, handlers.searchUsers);
-// router.delete('/:id', requireManageUsers, handlers.deleteUser);
+router.delete('/:id', requireManageUsers, handlers.deleteUser);
 
 module.exports = router;

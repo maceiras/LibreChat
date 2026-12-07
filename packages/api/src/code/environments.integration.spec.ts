@@ -599,7 +599,7 @@ describe('code environment registry', () => {
     );
   });
 
-  test('reports successful revocations without aborting after another worker fails', async () => {
+  test('strict revocation reports failure after preserving every reconciliation marker', async () => {
     const ownerId = new Types.ObjectId();
     const registry = createCodeEnvironmentRegistry(mongoose);
     for (const id of ['worker-ok', 'worker-unreachable']) {
@@ -635,8 +635,9 @@ describe('code environment registry', () => {
         appConfig: {} as never,
         readSecret: () => 'administrator-token',
         fetchImpl,
+        throwOnFailure: true,
       }),
-    ).resolves.toBe(1);
+    ).rejects.toThrow('Failed to revoke 1 code environment worker; reconciliation is pending');
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     await expect(createMethods(mongoose).deleteUserCodeEnvironments(ownerId)).resolves.toBe(0);
     await expect(
