@@ -150,6 +150,16 @@ describe('Meilisearch Mongoose plugin', () => {
     expect(mockWaitForTask).toHaveBeenCalledWith(1, { timeOutMs: 10_000, intervalMs: 100 });
   });
 
+  test('waits for a deletion scoped to the owner and the conversation', async () => {
+    const Model = createDynamicMeiliModel(`ConversationRetention${Date.now()}`);
+    const userId = '0123456789abcdef01234567';
+    await Model.deleteUserFromMeili(userId, 'one-chat');
+    expect(mockDeleteDocuments).toHaveBeenCalledWith({
+      filter: `user = "${userId}" AND conversationId = "one-chat"`,
+    });
+    expect(mockWaitForTask).toHaveBeenCalledWith(1, { timeOutMs: 10_000, intervalMs: 100 });
+  });
+
   test('treats an absent index as an already-complete user erasure', async () => {
     const Model = createDynamicMeiliModel(`MissingUserErasure${Date.now()}`);
     mockDeleteDocuments.mockRejectedValueOnce({ code: 'index_not_found' });

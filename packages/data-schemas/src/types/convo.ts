@@ -40,6 +40,13 @@ export interface ISubagentThreadLease {
   expiresAt: Date;
 }
 
+/** Server-private deletion fence used only by the inactive-conversation retention worker. */
+export interface IConversationRetentionDeletion {
+  intentId: string;
+  cutoff: Date;
+  claimedAt: Date;
+}
+
 /** Server-private route from one authenticated event source to a child actor thread. */
 export interface IAgentEventBinding {
   bindingId: string;
@@ -312,6 +319,8 @@ export interface IConversation extends Document {
   /** Immutable primary persisted-agent attribution for Insights. */
   initial_agent_id?: string | null;
   subagentThread?: TSubagentThreadLineage;
+  /** Internal retention deletion fence. Excluded from ordinary conversation reads. */
+  retentionDeletion?: IConversationRetentionDeletion;
   /** Internal execution fence. Excluded from ordinary conversation reads. */
   subagentThreadLease?: ISubagentThreadLease;
   /** Internal event-source identity. Excluded from ordinary conversation reads. */

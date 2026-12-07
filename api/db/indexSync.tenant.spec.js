@@ -1,6 +1,6 @@
 const mockIndex = {
   uid: 'test',
-  getSettings: jest.fn().mockResolvedValue({ filterableAttributes: ['user'] }),
+  getSettings: jest.fn().mockResolvedValue({ filterableAttributes: ['user', 'conversationId'] }),
   search: jest.fn().mockResolvedValue({ hits: [] }),
   getDocuments: jest.fn().mockResolvedValue({ results: [] }),
   addDocumentsInBatches: jest.fn().mockResolvedValue([{ taskUid: 1 }]),

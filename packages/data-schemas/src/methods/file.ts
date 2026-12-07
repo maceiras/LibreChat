@@ -22,6 +22,7 @@ import type {
   FileStorageCleanupParams,
   DeleteFilesOptions,
   DeleteFilesResult,
+  ConversationFileRetentionBatch,
 } from '~/types/file';
 import type { IChatProjectDocument } from '~/types';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
@@ -259,6 +260,8 @@ export type FileOwnerScope = {
 
 export type ExpiredFileQueryOptions = {
   now?: Date;
+  conversationRetentionOnly?: boolean;
+  excludeFileIds?: string[];
 };
 
 export class FileStorageConflictError extends Error {
@@ -416,6 +419,11 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     query: ResponseArtifactQuery,
   ) => Promise<ResponseArtifactFile[] | null>;
   findFileById: (file_id: string, options?: Record<string, unknown>) => Promise<IMongoFile | null>;
+  hasAmbiguousProviderFileId: (data: {
+    file_id: string;
+    source: string;
+    fileRecordId: unknown;
+  }) => Promise<boolean>;
   getFiles: (
     filter: FilterQuery<IMongoFile>,
     _sortOptions?: Record<string, SortOrder> | null,
@@ -427,6 +435,16 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     options: AvailableProjectFilesOptions,
   ) => Promise<AvailableProjectFilesResult>;
   getExpiredFiles: (limit?: number, options?: ExpiredFileQueryOptions) => Promise<IMongoFile[]>;
+  enqueueConversationFileRetention: (data: ConversationFileRetentionBatch) => Promise<number>;
+  incrementConversationFileRetentionAttempts: (data: {
+    file_id: string;
+    userId: string;
+    tenantId?: string | null;
+  }) => Promise<number>;
+  deferConversationFileRetention: (
+    data: { file_id: string; userId: string; tenantId?: string | null },
+    dueAt: Date,
+  ) => Promise<void>;
   incrementFileDeletionAttempts: (file_id: string) => Promise<number>;
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
   getToolFilesByIds: (
@@ -661,6 +679,22 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     return File.findOne({ file_id, ...options }).lean<IMongoFile>();
   }
 
+  /** Provider deletes address remote objects by id, so duplicate ids are unsafe to remove. */
+  async function hasAmbiguousProviderFileId(data: {
+    file_id: string;
+    source: string;
+    fileRecordId: unknown;
+  }): Promise<boolean> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    return (
+      (await File.exists({
+        file_id: data.file_id,
+        source: data.source,
+        _id: { $ne: data.fileRecordId },
+      })) != null
+    );
+  }
+
   /** Select fields for query projection - 0 to exclude, 1 to include */
   type SelectProjection = Record<string, 0 | 1>;
 
@@ -830,16 +864,102 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
    */
   async function getExpiredFiles(
     limit = 100,
-    { now = new Date() }: ExpiredFileQueryOptions = {},
+    {
+      now = new Date(),
+      conversationRetentionOnly = false,
+      excludeFileIds = [],
+    }: ExpiredFileQueryOptions = {},
   ): Promise<IMongoFile[]> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    return await File.find({
-      expiredAt: { $ne: null, $lte: now },
-      $or: [{ deletionRetryAt: null }, { deletionRetryAt: { $lte: now } }],
-    })
-      .sort({ expiredAt: 1 })
+    const exclusion =
+      excludeFileIds.length > 0 ? { file_id: { $nin: [...new Set(excludeFileIds)] } } : {};
+    const filter = conversationRetentionOnly
+      ? {
+          ...exclusion,
+          'conversationRetentionIds.0': { $exists: true },
+          conversationRetentionDueAt: { $lte: now },
+        }
+      : {
+          ...exclusion,
+          expiredAt: { $ne: null, $lte: now },
+          $or: [{ deletionRetryAt: null }, { deletionRetryAt: { $lte: now } }],
+        };
+    return await File.find(filter)
+      .sort(conversationRetentionOnly ? { conversationRetentionDueAt: 1 } : { expiredAt: 1 })
       .limit(limit)
       .lean<IMongoFile[]>();
+  }
+
+  /** Durably marks candidate files before their conversation lineage is deleted. */
+  async function enqueueConversationFileRetention(
+    data: ConversationFileRetentionBatch,
+  ): Promise<number> {
+    const fileIds = [...new Set(data.fileIds.filter(Boolean))];
+    const conversationIds = [...new Set(data.conversationIds.filter(Boolean))];
+    if (fileIds.length === 0 || conversationIds.length === 0) {
+      return 0;
+    }
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const queuedAt = data.queuedAt ?? new Date();
+    const result = await File.updateMany(
+      { file_id: { $in: fileIds }, user: data.userId, tenantId: data.tenantId ?? null },
+      {
+        $addToSet: { conversationRetentionIds: { $each: conversationIds } },
+        $min: { conversationRetentionQueuedAt: queuedAt, conversationRetentionDueAt: queuedAt },
+        $unset: {
+          /* These ids came from persisted conversation references, so they
+           * are attached files rather than abandoned uploads. The native TTL
+           * must not erase their metadata while storage cleanup is pending. */
+          expiresAt: '',
+          temp_file_id: '',
+          conversationRetentionAttempts: '',
+        },
+      },
+      { timestamps: false },
+    );
+    return result.modifiedCount ?? 0;
+  }
+
+  /** Records a queue-specific failure without delaying an independent file expiry. */
+  async function incrementConversationFileRetentionAttempts(data: {
+    file_id: string;
+    userId: string;
+    tenantId?: string | null;
+  }): Promise<number> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const file = await File.findOneAndUpdate(
+      {
+        file_id: data.file_id,
+        user: data.userId,
+        $and: [{ tenantId: data.tenantId ?? null }],
+        'conversationRetentionIds.0': { $exists: true },
+      },
+      { $inc: { conversationRetentionAttempts: 1 } },
+      {
+        new: true,
+        projection: { conversationRetentionAttempts: 1 },
+        timestamps: false,
+      },
+    ).lean<Pick<IMongoFile, 'conversationRetentionAttempts'> | null>();
+    return file?.conversationRetentionAttempts ?? 0;
+  }
+
+  /** Defers only the conversation-retention queue, leaving native expiry unchanged. */
+  async function deferConversationFileRetention(
+    data: { file_id: string; userId: string; tenantId?: string | null },
+    dueAt: Date,
+  ): Promise<void> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    await File.updateOne(
+      {
+        file_id: data.file_id,
+        user: data.userId,
+        $and: [{ tenantId: data.tenantId ?? null }],
+        'conversationRetentionIds.0': { $exists: true },
+      },
+      { $max: { conversationRetentionDueAt: dueAt } },
+      { timestamps: false },
+    ).exec();
   }
 
   /**
@@ -1644,9 +1764,14 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
       $unset: { expiresAt: '', temp_file_id: '' },
     };
     // Owner scoping is fail-closed: mismatches leave usage and TTL metadata unchanged.
+    const available = {
+      file_id,
+      'storageOperations.deletionPending': { $ne: true },
+      'storageOperations.deleting': { $exists: false },
+    };
     const query: FilterQuery<IMongoFile> = user
-      ? withOwnerScope({ file_id }, { userId: user, tenantId })
-      : { file_id };
+      ? withOwnerScope(available, { userId: user, tenantId })
+      : available;
     /** Usage and temporary-upload cleanup are bookkeeping, not content writes. */
     return File.findOneAndUpdate(query, updateOperation, {
       new: true,
@@ -1944,6 +2069,8 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
         file_id: { $in: [...new Set(fileIds)] },
         expiresAt: { $exists: true },
         createdAt: { $exists: true },
+        'storageOperations.deletionPending': { $ne: true },
+        'storageOperations.deleting': { $exists: false },
       },
       { userId: owner.user, tenantId: owner.tenantId },
     );
@@ -1962,7 +2089,12 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
       return [
         {
           updateOne: {
-            filter: { _id: file._id, expiresAt: { $exists: true, $lt: next } },
+            filter: {
+              _id: file._id,
+              expiresAt: { $exists: true, $lt: next },
+              'storageOperations.deletionPending': { $ne: true },
+              'storageOperations.deleting': { $exists: false },
+            },
             update: { $set: { expiresAt: next } },
           },
         },
@@ -2018,10 +2150,14 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     listRunArtifacts,
     readResponseArtifacts: (scope, query) => readResponseArtifactCatalog(mongoose, scope, query),
     findFileById,
+    hasAmbiguousProviderFileId,
     getFiles,
     getProjectFiles,
     getAvailableProjectFiles,
     getExpiredFiles,
+    enqueueConversationFileRetention,
+    incrementConversationFileRetentionAttempts,
+    deferConversationFileRetention,
     incrementFileDeletionAttempts,
     deferExpiredFile,
     getToolFilesByIds,

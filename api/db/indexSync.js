@@ -96,13 +96,17 @@ async function ensureFilterableAttributes(client) {
       const messagesIndex = client.index('messages');
       const settings = await messagesIndex.getSettings();
 
-      if (!settings.filterableAttributes || !settings.filterableAttributes.includes('user')) {
-        logger.info('[indexSync] Configuring messages index to filter by user...');
+      if (
+        !['user', 'conversationId'].every((field) => settings.filterableAttributes?.includes(field))
+      ) {
+        logger.info('[indexSync] Configuring messages index to filter by user and conversation...');
         await messagesIndex.updateSettings({
-          filterableAttributes: ['user'],
+          filterableAttributes: [
+            ...new Set([...(settings.filterableAttributes ?? []), 'user', 'conversationId']),
+          ],
         });
-        logger.info('[indexSync] Messages index configured for user filtering');
-        settingsUpdated = true;
+        logger.info('[indexSync] Messages index configured for user and conversation filtering');
+        settingsUpdated ||= !settings.filterableAttributes?.includes('user');
       }
 
       // Check if existing documents have user field indexed
@@ -128,13 +132,17 @@ async function ensureFilterableAttributes(client) {
       const convosIndex = client.index('convos');
       const settings = await convosIndex.getSettings();
 
-      if (!settings.filterableAttributes || !settings.filterableAttributes.includes('user')) {
-        logger.info('[indexSync] Configuring convos index to filter by user...');
+      if (
+        !['user', 'conversationId'].every((field) => settings.filterableAttributes?.includes(field))
+      ) {
+        logger.info('[indexSync] Configuring convos index to filter by user and conversation...');
         await convosIndex.updateSettings({
-          filterableAttributes: ['user'],
+          filterableAttributes: [
+            ...new Set([...(settings.filterableAttributes ?? []), 'user', 'conversationId']),
+          ],
         });
-        logger.info('[indexSync] Convos index configured for user filtering');
-        settingsUpdated = true;
+        logger.info('[indexSync] Convos index configured for user and conversation filtering');
+        settingsUpdated ||= !settings.filterableAttributes?.includes('user');
       }
 
       // Check if existing documents have user field indexed

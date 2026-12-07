@@ -2,6 +2,7 @@ import { EModelEndpoint, FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
   sweepExpiredFiles,
+  drainExpiredFiles,
   startExpiredFileSweep,
   createClusteredFileSweep,
   getExpiredFileRetryDelay,
@@ -42,6 +43,7 @@ describe('expired file sweep helpers', () => {
         source: FileSources.openai,
         user: { toString: () => 'user-123' },
         tenantId: 'tenant-a',
+        conversationRetentionIds: ['independent-retention-marker'],
       },
     ]);
     const processDeleteRequest = jest.fn().mockResolvedValue({
@@ -65,7 +67,7 @@ describe('expired file sweep helpers', () => {
       },
     );
 
-    expect(getExpiredFiles).toHaveBeenCalledWith(1);
+    expect(getExpiredFiles).toHaveBeenCalledWith(1, {});
     expect(deferExpiredFile).not.toHaveBeenCalled();
     expect(loadAppConfig).toHaveBeenCalledTimes(1);
     expect(processDeleteRequest).toHaveBeenCalledWith({
@@ -77,7 +79,388 @@ describe('expired file sweep helpers', () => {
       }),
       files: [expect.objectContaining({ file_id: 'expired-openai-file' })],
     });
-    expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0 });
+    expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0, preserved: 0, pending: 0 });
+  });
+
+  it('previews only conversation-retention candidates without mutating them', async () => {
+    const getExpiredFiles = jest
+      .fn()
+      .mockResolvedValue([{ file_id: 'candidate-file', user: 'user-1' }]);
+    const processDeleteRequest = jest.fn();
+
+    const result = await sweepExpiredFiles(
+      { conversationRetentionOnly: true, preview: true, limit: 7 },
+      {
+        getExpiredFiles,
+        processDeleteRequest,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(getExpiredFiles).toHaveBeenCalledWith(7, { conversationRetentionOnly: true });
+    expect(processDeleteRequest).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      scanned: 1,
+      deleted: 0,
+      failed: 0,
+      preserved: 0,
+      pending: 0,
+      candidateFileIds: ['candidate-file'],
+    });
+  });
+
+  it('fairly drains multiple batches without retrying a stuck head row in the same run', async () => {
+    const files = ['stuck', 'second', 'third'].map((file_id) => ({ file_id, user: 'user-1' }));
+    const getExpiredFiles = jest.fn(
+      async (limit: number, options: { excludeFileIds?: string[] } = {}) =>
+        files.filter((file) => !options.excludeFileIds?.includes(file.file_id)).slice(0, limit),
+    );
+    const processDeleteRequest = jest.fn(
+      async ({ files: batch }: { files: Array<{ file_id: string }> }) => ({
+        deletedFileIds: batch
+          .filter((file) => file.file_id !== 'stuck')
+          .map((file) => file.file_id),
+        failedFileIds: batch.filter((file) => file.file_id === 'stuck').map((file) => file.file_id),
+      }),
+    );
+
+    const result = await drainExpiredFiles(
+      { limit: 2, maxBatches: 4 },
+      {
+        getExpiredFiles,
+        processDeleteRequest,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(getExpiredFiles).toHaveBeenNthCalledWith(1, 2, { excludeFileIds: [] });
+    expect(getExpiredFiles).toHaveBeenNthCalledWith(2, 2, {
+      excludeFileIds: ['stuck', 'second'],
+    });
+    expect(processDeleteRequest).toHaveBeenCalledTimes(3);
+    expect(result).toEqual({ scanned: 3, deleted: 2, failed: 1, preserved: 0, pending: 0 });
+  });
+
+  it('keeps queued files pending until canonical conversation deletion finishes', async () => {
+    const getExpiredFiles = jest.fn().mockResolvedValue([
+      {
+        file_id: 'pending-file',
+        user: 'user-1',
+        conversationRetentionIds: ['retiring-conversation'],
+      },
+    ]);
+    const processDeleteRequest = jest.fn();
+    const getExistingConversationIds = jest.fn().mockResolvedValue(['retiring-conversation']);
+    const incrementConversationFileRetentionAttempts = jest.fn();
+    const deferConversationFileRetention = jest.fn().mockResolvedValue(undefined);
+
+    const result = await sweepExpiredFiles(
+      { conversationRetentionOnly: true },
+      {
+        getExpiredFiles,
+        processDeleteRequest,
+        findFileById: jest.fn().mockResolvedValue({ file_id: 'pending-file', user: 'user-1' }),
+        getExistingConversationIds,
+        getLiveFileReferenceIds: jest.fn(),
+        incrementConversationFileRetentionAttempts,
+        deferConversationFileRetention,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(processDeleteRequest).not.toHaveBeenCalled();
+    expect(incrementFileDeletionAttempts).not.toHaveBeenCalled();
+    expect(incrementConversationFileRetentionAttempts).not.toHaveBeenCalled();
+    expect(deferExpiredFile).not.toHaveBeenCalled();
+    expect(deferConversationFileRetention).toHaveBeenCalledWith(
+      { file_id: 'pending-file', userId: 'user-1', tenantId: undefined },
+      expect.any(Date),
+    );
+    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 0, preserved: 0, pending: 1 });
+  });
+
+  it('rechecks a protected queued file and deletes it after its last live reference is removed', async () => {
+    const file = {
+      file_id: 'shared-file',
+      user: 'user-1',
+      conversationRetentionIds: ['retired-conversation'],
+    };
+    const getExpiredFiles = jest.fn().mockResolvedValue([file]);
+    const getLiveFileReferenceIds = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(['shared-file'])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    const incrementConversationFileRetentionAttempts = jest.fn();
+    const deferConversationFileRetention = jest.fn().mockResolvedValue(undefined);
+    const processDeleteRequest = jest.fn(async ({ beforeDelete }) => {
+      try {
+        await beforeDelete?.(file);
+      } catch {
+        return { deletedFileIds: [], failedFileIds: ['shared-file'] };
+      }
+      return { deletedFileIds: ['shared-file'], failedFileIds: [] };
+    });
+
+    const result = await sweepExpiredFiles(
+      { conversationRetentionOnly: true },
+      {
+        getExpiredFiles,
+        processDeleteRequest,
+        findFileById: jest.fn().mockResolvedValue(file),
+        getExistingConversationIds: jest.fn().mockResolvedValue([]),
+        getLiveFileReferenceIds,
+        incrementConversationFileRetentionAttempts,
+        deferConversationFileRetention,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(getLiveFileReferenceIds).toHaveBeenCalledWith({
+      userId: 'user-1',
+      tenantId: undefined,
+      fileIds: ['shared-file'],
+      excludeConversationIds: [],
+    });
+    expect(deferConversationFileRetention).toHaveBeenCalledWith(
+      { file_id: 'shared-file', userId: 'user-1', tenantId: undefined },
+      expect.any(Date),
+    );
+    expect(incrementFileDeletionAttempts).not.toHaveBeenCalled();
+    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 0, preserved: 1, pending: 0 });
+
+    const retried = await sweepExpiredFiles(
+      { conversationRetentionOnly: true },
+      {
+        getExpiredFiles,
+        processDeleteRequest,
+        findFileById: jest.fn().mockResolvedValue(file),
+        getExistingConversationIds: jest.fn().mockResolvedValue([]),
+        getLiveFileReferenceIds,
+        incrementConversationFileRetentionAttempts,
+        deferConversationFileRetention,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(processDeleteRequest).toHaveBeenCalledTimes(2);
+    expect(retried).toEqual({ scanned: 1, deleted: 1, failed: 0, preserved: 0, pending: 0 });
+  });
+
+  it('batches the live-reference precheck by owner before taking storage claims', async () => {
+    const files = ['shared-a', 'shared-b'].map((file_id) => ({
+      file_id,
+      user: 'user-1',
+      tenantId: 'tenant-a',
+      conversationRetentionIds: ['retired-conversation'],
+    }));
+    const getLiveFileReferenceIds = jest.fn().mockResolvedValue(['shared-a', 'shared-b']);
+    const deferConversationFileRetention = jest.fn().mockResolvedValue(undefined);
+    const processDeleteRequest = jest.fn();
+
+    const result = await sweepExpiredFiles(
+      { conversationRetentionOnly: true },
+      {
+        getExpiredFiles: jest.fn().mockResolvedValue(files),
+        processDeleteRequest,
+        findFileById: jest.fn(),
+        getExistingConversationIds: jest.fn().mockResolvedValue([]),
+        getLiveFileReferenceIds,
+        incrementConversationFileRetentionAttempts: jest.fn(),
+        deferConversationFileRetention,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(getLiveFileReferenceIds).toHaveBeenCalledTimes(1);
+    expect(getLiveFileReferenceIds).toHaveBeenCalledWith({
+      userId: 'user-1',
+      tenantId: 'tenant-a',
+      fileIds: ['shared-a', 'shared-b'],
+      excludeConversationIds: [],
+    });
+    expect(processDeleteRequest).not.toHaveBeenCalled();
+    expect(deferConversationFileRetention).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ scanned: 2, deleted: 0, failed: 0, preserved: 2, pending: 0 });
+  });
+
+  it('continues past a protected file whose queue deferral cannot be persisted', async () => {
+    const files = ['broken-deferral', 'healthy-deferral'].map((file_id) => ({
+      file_id,
+      user: 'user-1',
+      conversationRetentionIds: ['retired-conversation'],
+    }));
+    const deferConversationFileRetention = jest.fn(({ file_id }: { file_id: string }) =>
+      file_id === 'broken-deferral'
+        ? Promise.reject(new Error('database unavailable'))
+        : Promise.resolve(),
+    );
+
+    const result = await sweepExpiredFiles(
+      { conversationRetentionOnly: true },
+      {
+        getExpiredFiles: jest.fn().mockResolvedValue(files),
+        processDeleteRequest: jest.fn(),
+        findFileById: jest.fn(),
+        getExistingConversationIds: jest.fn().mockResolvedValue([]),
+        getLiveFileReferenceIds: jest
+          .fn()
+          .mockResolvedValue(['broken-deferral', 'healthy-deferral']),
+        incrementConversationFileRetentionAttempts: jest.fn().mockResolvedValue(1),
+        deferConversationFileRetention,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(deferConversationFileRetention).toHaveBeenCalledWith(
+      { file_id: 'healthy-deferral', userId: 'user-1', tenantId: undefined },
+      expect.any(Date),
+    );
+    expect(result).toEqual({ scanned: 2, deleted: 0, failed: 1, preserved: 1, pending: 0 });
+  });
+
+  it('keeps conversation cleanup storage failures in the dedicated retry queue', async () => {
+    const incrementConversationFileRetentionAttempts = jest.fn().mockResolvedValue(1);
+    const deferConversationFileRetention = jest.fn().mockResolvedValue(undefined);
+    const result = await sweepExpiredFiles(
+      { conversationRetentionOnly: true },
+      {
+        getExpiredFiles: jest.fn().mockResolvedValue([
+          {
+            file_id: 'retry-file',
+            user: 'user-1',
+            conversationRetentionIds: ['retired-conversation'],
+          },
+        ]),
+        processDeleteRequest: jest.fn().mockResolvedValue({
+          deletedFileIds: [],
+          failedFileIds: ['retry-file'],
+        }),
+        findFileById: jest.fn().mockResolvedValue({
+          file_id: 'retry-file',
+          user: 'user-1',
+        }),
+        getExistingConversationIds: jest.fn().mockResolvedValue([]),
+        getLiveFileReferenceIds: jest.fn().mockResolvedValue([]),
+        incrementConversationFileRetentionAttempts,
+        deferConversationFileRetention,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(incrementConversationFileRetentionAttempts).toHaveBeenCalledWith({
+      file_id: 'retry-file',
+      userId: 'user-1',
+      tenantId: undefined,
+    });
+    expect(deferConversationFileRetention).toHaveBeenCalledWith(
+      { file_id: 'retry-file', userId: 'user-1', tenantId: undefined },
+      expect.any(Date),
+    );
+    expect(incrementFileDeletionAttempts).not.toHaveBeenCalled();
+    expect(deferExpiredFile).not.toHaveBeenCalled();
+    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1, preserved: 0, pending: 0 });
+  });
+
+  it('preserves a claimed file when chat adoption increments usage before its reference is visible', async () => {
+    const file = {
+      file_id: 'adopted-file',
+      user: 'user-1',
+      usage: 1,
+      conversationRetentionIds: ['retired-conversation'],
+    };
+    const deferConversationFileRetention = jest.fn().mockResolvedValue(undefined);
+    const processDeleteRequest = jest.fn(async ({ beforeDelete }) => {
+      try {
+        await beforeDelete?.(file);
+      } catch {
+        return { deletedFileIds: [], failedFileIds: ['adopted-file'] };
+      }
+      return { deletedFileIds: ['adopted-file'], failedFileIds: [] };
+    });
+
+    const result = await sweepExpiredFiles(
+      { conversationRetentionOnly: true },
+      {
+        getExpiredFiles: jest.fn().mockResolvedValue([file]),
+        processDeleteRequest,
+        findFileById: jest.fn().mockResolvedValue({ ...file, usage: 2 }),
+        getExistingConversationIds: jest.fn().mockResolvedValue([]),
+        getLiveFileReferenceIds: jest.fn().mockResolvedValue([]),
+        incrementConversationFileRetentionAttempts: jest.fn(),
+        deferConversationFileRetention,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(deferConversationFileRetention).toHaveBeenCalledWith(
+      { file_id: 'adopted-file', userId: 'user-1', tenantId: undefined },
+      expect.any(Date),
+    );
+    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 0, preserved: 1, pending: 0 });
+  });
+
+  it('preserves an ID-addressed provider object when another file row holds the same provider id', async () => {
+    const file = {
+      _id: 'provider-row-a',
+      file_id: 'provider-file',
+      source: FileSources.openai,
+      user: 'user-1',
+      conversationRetentionIds: ['retired-conversation'],
+    };
+    const hasAmbiguousProviderFileId = jest.fn().mockResolvedValue(true);
+    const deferConversationFileRetention = jest.fn().mockResolvedValue(undefined);
+    const processDeleteRequest = jest.fn(async ({ beforeDelete }) => {
+      try {
+        await beforeDelete?.(file);
+      } catch {
+        return { deletedFileIds: [], failedFileIds: ['provider-file'] };
+      }
+      return { deletedFileIds: ['provider-file'], failedFileIds: [] };
+    });
+
+    const result = await sweepExpiredFiles(
+      { conversationRetentionOnly: true, appConfig: {} as AppConfig },
+      {
+        getExpiredFiles: jest.fn().mockResolvedValue([file]),
+        processDeleteRequest,
+        findFileById: jest.fn().mockResolvedValue(file),
+        hasAmbiguousProviderFileId,
+        getExistingConversationIds: jest.fn().mockResolvedValue([]),
+        getLiveFileReferenceIds: jest.fn().mockResolvedValue([]),
+        incrementConversationFileRetentionAttempts: jest.fn(),
+        deferConversationFileRetention,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        logger,
+      },
+    );
+
+    expect(hasAmbiguousProviderFileId).toHaveBeenCalledWith({
+      file_id: 'provider-file',
+      source: FileSources.openai,
+      fileRecordId: 'provider-row-a',
+    });
+    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 0, preserved: 1, pending: 0 });
   });
 
   it('counts files without owners as failed without deleting them', async () => {
@@ -100,7 +483,7 @@ describe('expired file sweep helpers', () => {
     expect(logger.warn).toHaveBeenCalledWith(
       '[sweepExpiredFiles] Skipping expired file without user: orphaned-file',
     );
-    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1 });
+    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1, preserved: 0, pending: 0 });
   });
 
   it.each([
@@ -129,7 +512,7 @@ describe('expired file sweep helpers', () => {
      * the queried snapshot carried. */
     expect(incrementFileDeletionAttempts).toHaveBeenCalledWith('stuck-file');
     expect(retryAt.getTime() - Date.now()).toBeCloseTo(60 * 60 * 1000, -3);
-    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1 });
+    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1, preserved: 0, pending: 0 });
   });
 
   it('defers the file when the delete throws', async () => {
@@ -150,7 +533,7 @@ describe('expired file sweep helpers', () => {
     );
 
     expect(deferExpiredFile).toHaveBeenCalledWith('stuck-file', expect.any(Date));
-    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1 });
+    expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1, preserved: 0, pending: 0 });
   });
 
   it('reports parking once the file reaches the attempt cap', async () => {
@@ -268,7 +651,7 @@ describe('expired file sweep helpers', () => {
       '[sweepExpiredFiles] Error recording failed deletion of expired file stuck-file:',
       expect.any(Error),
     );
-    expect(result).toEqual({ scanned: 2, deleted: 1, failed: 1 });
+    expect(result).toEqual({ scanned: 2, deleted: 1, failed: 1, preserved: 0, pending: 0 });
   });
 
   it('climbs to a daily ladder, then parks, and ignores unusable attempt limits', () => {

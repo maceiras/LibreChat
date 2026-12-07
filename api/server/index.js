@@ -584,6 +584,12 @@ const startServer = async () => {
       registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
       registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });
       await initializeChannelCleanup();
+      if (process.env.CLEANUP_DAYS != null || process.env.CLEANUP_CRON != null) {
+        const { startConversationRetention } = require('./services/conversationRetention');
+        const stopRetention = startConversationRetention();
+        if (stopRetention)
+          registerShutdownTask('conversation retention', stopRetention, { priority: 100 });
+      }
       scheduleEngineState = scheduleEngineArmed ? 'armed' : 'unavailable';
       if (!scheduleEngineArmed) {
         // Terminal, not transient: arming is attempted once, so schedule writes are refused

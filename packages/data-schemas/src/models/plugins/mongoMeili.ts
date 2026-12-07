@@ -74,7 +74,7 @@ interface _DocumentWithMeiliIndex extends Document {
 export type DocumentWithMeiliIndex = _DocumentWithMeiliIndex & IConversation & Partial<IMessage>;
 
 export interface SchemaWithMeiliMethods extends Model<DocumentWithMeiliIndex> {
-  deleteUserFromMeili(userId: string): Promise<void>;
+  deleteUserFromMeili(userId: string, conversationId?: string): Promise<void>;
   syncWithMeili(): Promise<void>;
   getSyncProgress(): Promise<SyncProgress>;
   processSyncBatch(
@@ -445,10 +445,18 @@ const createMeiliMongooseModel = ({
      * filter deletion. This does not read MongoDB, so an interrupted account deletion can retry
      * after the conversation and message rows are already gone.
      */
-    static async deleteUserFromMeili(this: SchemaWithMeiliMethods, userId: string): Promise<void> {
+    static async deleteUserFromMeili(
+      this: SchemaWithMeiliMethods,
+      userId: string,
+      conversationId?: string,
+    ): Promise<void> {
+      const filter = [`user = ${JSON.stringify(userId)}`];
+      if (conversationId !== undefined) {
+        filter.push(`conversationId = ${JSON.stringify(conversationId)}`);
+      }
       let deletion;
       try {
-        deletion = await index.deleteDocuments({ filter: `user = "${userId}"` });
+        deletion = await index.deleteDocuments({ filter: filter.join(' AND ') });
       } catch (error) {
         if (isMissingMeiliIndex(error)) {
           return;
@@ -1119,9 +1127,11 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
 
     try {
       await index.updateSettings({
-        filterableAttributes: ['user'],
+        filterableAttributes: ['user', 'conversationId'],
       });
-      logger.debug(`[mongoMeili] Updated index ${indexName} settings to make 'user' filterable`);
+      logger.debug(
+        `[mongoMeili] Updated index ${indexName} settings to filter by user and conversation`,
+      );
     } catch (settingsError) {
       logger.error(`[mongoMeili] Error updating index settings for ${indexName}:`, settingsError);
     }

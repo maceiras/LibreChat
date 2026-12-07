@@ -31,6 +31,7 @@ const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   sanitizeFilename,
   isMissingStorageError,
+  withFileDeletion,
   createDeleteFileWithSecondaryStorage,
   finalizeFileDeletion,
   parseText,
@@ -49,6 +50,7 @@ const {
   getStorageMetadata,
   contentFilterBlockResponse,
   sweepExpiredFiles: sweepExpiredFilesWithDeps,
+  drainExpiredFiles: drainExpiredFilesWithDeps,
   createRecordExists,
   createStoredUploadDelete,
   withStoredUploadCleanup,
@@ -203,7 +205,7 @@ const resolveUploadDeleteFile = (source) =>
  * @returns {Promise<{ deletedFileIds: string[], failedFileIds: string[] }>}
  * @throws {Error} When storage deletion cannot be scheduled or file metadata cleanup fails.
  */
-const processDeleteRequest = async ({ req, files }) => {
+const processDeleteRequest = async ({ req, files, beforeDelete }) => {
   const appConfig = req.config;
   const resolvedFileIds = new Set();
   const failedFileIds = new Set();
@@ -240,7 +242,23 @@ const processDeleteRequest = async ({ req, files }) => {
     const source = file.source ?? FileSources.local;
 
     if (source === FileSources.text) {
-      resolvedFileIds.add(file.file_id);
+      enqueueDeleteOperation({
+        req,
+        file,
+        deleteFile: (_request, storedFile) =>
+          withFileDeletion({
+            file: storedFile,
+            userId: req.user.id,
+            storage: getFileStorage(),
+            operation: async (metadataRemoved) => {
+              await beforeDelete?.(storedFile);
+              metadataRemoved(true);
+            },
+          }),
+        promises,
+        resolvedFileIds,
+        failedFileIds,
+      });
       continue;
     }
 
@@ -274,6 +292,7 @@ const processDeleteRequest = async ({ req, files }) => {
         getDeleteFile: (src) => getDeleteMethod({ source: src, deletionMethods }),
         clearFileEmbeddings: db.clearFileEmbeddings,
         isFileStorageClean: db.isFileStorageClean,
+        beforeDelete,
         fileStorage: getFileStorage(),
         logger,
       }),
@@ -310,16 +329,30 @@ const processDeleteRequest = async ({ req, files }) => {
  * @param {AppConfig} params.appConfig
  * @param {number} [params.limit]
  * @param {() => Promise<AppConfig>} [params.loadAppConfig]
- * @returns {Promise<{ scanned: number, deleted: number, failed: number }>}
+ * @returns {Promise<{ scanned: number, deleted: number, failed: number, preserved: number, pending: number, candidateFileIds?: string[] }>}
  */
-async function sweepExpiredFiles(options = {}) {
-  return sweepExpiredFilesWithDeps(options, {
+function expiredFileSweepDependencies() {
+  return {
     getExpiredFiles: db.getExpiredFiles,
+    findFileById: db.findFileById,
+    hasAmbiguousProviderFileId: db.hasAmbiguousProviderFileId,
     processDeleteRequest,
+    getExistingConversationIds: db.getExistingConversationIds,
+    getLiveFileReferenceIds: db.getLiveFileReferenceIds,
+    incrementConversationFileRetentionAttempts: db.incrementConversationFileRetentionAttempts,
+    deferConversationFileRetention: db.deferConversationFileRetention,
     incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
     deferExpiredFile: db.deferExpiredFile,
     logger,
-  });
+  };
+}
+
+async function sweepExpiredFiles(options = {}) {
+  return sweepExpiredFilesWithDeps(options, expiredFileSweepDependencies());
+}
+
+async function drainExpiredFiles(options = {}) {
+  return drainExpiredFilesWithDeps(options, expiredFileSweepDependencies());
 }
 
 function startExpiredFileSweep(options = {}) {
@@ -1862,6 +1895,7 @@ module.exports = {
   processImageFile,
   uploadImageBuffer,
   sweepExpiredFiles,
+  drainExpiredFiles,
   startExpiredFileSweep,
   processFileUpload,
   processDeleteRequest,

@@ -187,6 +187,59 @@ describe('Agent Methods', () => {
       expect(count).toBe(1);
     });
 
+    test('should not attach a backing file already claimed for deletion', async () => {
+      const agent = await createBasicAgent();
+      const fileId = uuidv4();
+      const File = mongoose.models.File as mongoose.Model<IMongoFile>;
+      await File.collection.insertOne({
+        file_id: fileId,
+        user: agent.author,
+        storageOperations: { deletionPending: true },
+      });
+
+      await expect(
+        addAgentResourceFile({
+          agent_id: agent.id,
+          tool_resource: 'file_search',
+          file_id: fileId,
+        }),
+      ).rejects.toThrow('File unavailable for adding as an agent resource');
+      const unchanged = await getAgent({ id: agent.id });
+      expect(unchanged?.tool_resources?.file_search?.file_ids ?? []).not.toContain(fileId);
+    });
+
+    test('should compensate when an existing backing file disappears during attachment', async () => {
+      const agent = await createBasicAgent();
+      const fileId = uuidv4();
+      const File = mongoose.models.File as mongoose.Model<IMongoFile>;
+      const backing = await File.create({
+        file_id: fileId,
+        user: agent.author,
+        filename: `${fileId}.txt`,
+        filepath: `/uploads/${fileId}.txt`,
+        type: 'text/plain',
+        bytes: 1,
+      });
+      const exists = File.exists.bind(File);
+      const existsSpy = jest
+        .spyOn(File, 'exists')
+        .mockImplementationOnce(((...args) =>
+          File.deleteOne({ _id: backing._id }).then(() => exists(...args))) as typeof File.exists);
+
+      await expect(
+        addAgentResourceFile({
+          agent_id: agent.id,
+          tool_resource: 'file_search',
+          file_id: fileId,
+        }),
+      ).rejects.toThrow('File unavailable for adding as an agent resource');
+      existsSpy.mockRestore();
+
+      const unchanged = await getAgent({ id: agent.id });
+      expect(unchanged?.tool_resources?.file_search?.file_ids ?? []).not.toContain(fileId);
+      expect(JSON.stringify(await getAgentVersions({ id: agent.id }))).not.toContain(fileId);
+    });
+
     test('should not duplicate tool_resource in tools if already present', async () => {
       const agent = await createBasicAgent();
       const fileId1 = uuidv4();
@@ -5166,6 +5219,8 @@ describe('Agent Methods', () => {
           tool_resource: EToolResources.context,
           file_id: keeperFileId,
         });
+        await updateAgent({ id: agentA.id }, { description: 'Snapshot with file reference' });
+        expect(JSON.stringify(await getAgentVersions({ id: agentA.id }))).toContain(sharedFileId);
 
         const result = await removeAgentResourceFilesFromAllAgents({
           file_ids: [sharedFileId],
@@ -5190,6 +5245,9 @@ describe('Agent Methods', () => {
         expect(aFileIds).toContain(keeperFileId);
         expect(bFileIds).not.toContain(sharedFileId);
         expect(untouchedFileIds).toEqual([keeperFileId]);
+        expect(JSON.stringify(await getAgentVersions({ id: agentA.id }))).not.toContain(
+          sharedFileId,
+        );
       });
 
       test('should remove file_ids across multiple tool_resource types on the same agent', async () => {

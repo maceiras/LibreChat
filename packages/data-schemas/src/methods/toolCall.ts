@@ -13,6 +13,11 @@ export function createToolCallMethods(mongoose: typeof import('mongoose')): {
     userId: string,
     conversationId?: string,
   ) => Promise<import('mongodb').DeleteResult>;
+  deleteConversationToolRecords: (scope: {
+    userId: string;
+    tenantId?: string | null;
+    conversationIds: string[];
+  }) => Promise<void>;
   getToolCallsByConvo: (
     conversationId: string,
     userId: string,
@@ -89,6 +94,17 @@ export function createToolCallMethods(mongoose: typeof import('mongoose')): {
   return {
     createToolCall,
     deleteToolCalls,
+    async deleteConversationToolRecords({ userId, tenantId, conversationIds }) {
+      const filter = {
+        user: userId,
+        tenantId: tenantId ?? null,
+        conversationId: { $in: conversationIds },
+      };
+      await Promise.all([
+        mongoose.models.ToolCall.deleteMany(filter),
+        mongoose.models.ToolApprovalGrant.deleteMany(filter),
+      ]);
+    },
     getToolCallsByConvo,
   };
 }

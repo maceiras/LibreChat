@@ -13,10 +13,15 @@ const FILE_RETENTION_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
 const FILE_RETENTION_PARK_MS = 30 * 24 * 60 * 60 * 1000;
 
 type ExpiredFile = {
+  _id?: unknown;
   file_id: string;
   source?: string;
   user?: string | { toString?: () => string };
   tenantId?: string;
+  usage?: number;
+  conversationRetentionIds?: string[];
+  conversationRetentionDueAt?: Date;
+  conversationRetentionAttempts?: number;
 };
 
 type SweepRequest = {
@@ -50,11 +55,44 @@ type VersionedEndpointConfig = {
 };
 
 type SweepDependencies = {
-  getExpiredFiles: (limit: number) => Promise<ExpiredFile[] | null | undefined>;
+  getExpiredFiles: (
+    limit: number,
+    options?: { conversationRetentionOnly?: boolean; excludeFileIds?: string[] },
+  ) => Promise<ExpiredFile[] | null | undefined>;
   processDeleteRequest: (params: {
     req: SweepRequest;
     files: ExpiredFile[];
+    beforeDelete?: (file: ExpiredFile) => Promise<void>;
   }) => Promise<{ deletedFileIds: string[]; failedFileIds: string[] }>;
+  findFileById?: (
+    file_id: string,
+    options?: Record<string, unknown>,
+  ) => Promise<ExpiredFile | null>;
+  hasAmbiguousProviderFileId?: (params: {
+    file_id: string;
+    source: string;
+    fileRecordId: unknown;
+  }) => Promise<boolean>;
+  getExistingConversationIds?: (params: {
+    userId: string;
+    tenantId?: string | null;
+    conversationIds: string[];
+  }) => Promise<string[]>;
+  getLiveFileReferenceIds?: (params: {
+    userId: string;
+    tenantId?: string | null;
+    fileIds: string[];
+    excludeConversationIds?: string[];
+  }) => Promise<string[]>;
+  incrementConversationFileRetentionAttempts?: (params: {
+    file_id: string;
+    userId: string;
+    tenantId?: string | null;
+  }) => Promise<number>;
+  deferConversationFileRetention?: (
+    params: { file_id: string; userId: string; tenantId?: string | null },
+    dueAt: Date,
+  ) => Promise<void>;
   incrementFileDeletionAttempts: (file_id: string) => Promise<number>;
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
   logger: SweepLogger;
@@ -71,13 +109,31 @@ export type ExpiredFileSweepOptions = {
   appConfig?: AppConfig;
   limit?: number;
   loadAppConfig?: () => Promise<AppConfig | undefined>;
+  conversationRetentionOnly?: boolean;
+  preview?: boolean;
+};
+
+export type ExpiredFileDrainOptions = ExpiredFileSweepOptions & {
+  maxBatches?: number;
 };
 
 export type ExpiredFileSweepResult = {
   scanned: number;
   deleted: number;
   failed: number;
+  preserved: number;
+  pending: number;
+  candidateFileIds?: string[];
 };
+
+class ReferencedRetentionFileError extends Error {
+  readonly status = 409;
+
+  constructor() {
+    super('The retention file acquired a live reference');
+    this.name = 'ReferencedRetentionFileError';
+  }
+}
 
 export function getFileRetentionSweepInterval(
   interval: string | undefined = process.env.FILE_RETENTION_SWEEP_INTERVAL_MS,
@@ -266,10 +322,22 @@ export async function resolveExpiredFileSweepConfig({
 }
 
 export async function sweepExpiredFiles(
-  { appConfig, limit = 100, loadAppConfig }: ExpiredFileSweepOptions | undefined = {},
+  {
+    appConfig,
+    limit = 100,
+    loadAppConfig,
+    conversationRetentionOnly = false,
+    preview = false,
+  }: ExpiredFileSweepOptions | undefined = {},
   {
     getExpiredFiles,
     processDeleteRequest,
+    findFileById,
+    hasAmbiguousProviderFileId,
+    getExistingConversationIds,
+    getLiveFileReferenceIds,
+    incrementConversationFileRetentionAttempts,
+    deferConversationFileRetention,
     incrementFileDeletionAttempts,
     deferExpiredFile,
     logger,
@@ -281,10 +349,26 @@ export async function sweepExpiredFiles(
    * after the deletion I/O lands just past the next scheduled pass and the
    * file waits a whole extra interval. */
   const sweepStartedAt = Date.now();
-  const files = (await getExpiredFiles(limit)) ?? [];
+  const files =
+    (await getExpiredFiles(
+      limit,
+      conversationRetentionOnly ? { conversationRetentionOnly } : {},
+    )) ?? [];
+  if (preview) {
+    return {
+      scanned: files.length,
+      deleted: 0,
+      failed: 0,
+      preserved: 0,
+      pending: 0,
+      candidateFileIds: files.map((file) => file.file_id),
+    };
+  }
   let resolvedAppConfig = appConfig;
   let deleted = 0;
   let failed = 0;
+  let preserved = 0;
+  let pending = 0;
 
   /* Every failure has to be recorded, not just counted: an unrecorded one
    * leaves the file at the head of the next `expiredAt`-ordered batch, and
@@ -293,11 +377,23 @@ export async function sweepExpiredFiles(
   const recordFailure = async (file: ExpiredFile): Promise<void> => {
     failed++;
     let attempts: number;
+    const userId = typeof file.user === 'string' ? file.user : file.user?.toString?.();
+    const conversationRetentionUserId =
+      conversationRetentionOnly && (file.conversationRetentionIds?.length ?? 0) > 0
+        ? userId
+        : undefined;
     try {
       /* The attempt number comes from the increment rather than from the
        * snapshot this batch queried, so two nodes sweeping the same file
        * each get a distinct one. */
-      attempts = await incrementFileDeletionAttempts(file.file_id);
+      attempts =
+        conversationRetentionUserId && incrementConversationFileRetentionAttempts
+          ? await incrementConversationFileRetentionAttempts({
+              file_id: file.file_id,
+              userId: conversationRetentionUserId,
+              tenantId: file.tenantId,
+            })
+          : await incrementFileDeletionAttempts(file.file_id);
     } catch (error) {
       logger.error(
         `[sweepExpiredFiles] Error recording failed deletion of expired file ${file.file_id}:`,
@@ -316,14 +412,87 @@ export async function sweepExpiredFiles(
     }
 
     try {
-      await deferExpiredFile(
-        file.file_id,
-        new Date(sweepStartedAt + getExpiredFileRetryDelay(attempts, maxAttempts)),
-      );
+      const retryAt = new Date(sweepStartedAt + getExpiredFileRetryDelay(attempts, maxAttempts));
+      if (conversationRetentionUserId && deferConversationFileRetention) {
+        await deferConversationFileRetention(
+          {
+            file_id: file.file_id,
+            userId: conversationRetentionUserId,
+            tenantId: file.tenantId,
+          },
+          retryAt,
+        );
+      } else {
+        await deferExpiredFile(file.file_id, retryAt);
+      }
     } catch (error) {
       logger.error(`[sweepExpiredFiles] Error deferring expired file ${file.file_id}:`, error);
     }
   };
+
+  type RetentionPrecheck = 'pending' | 'referenced' | 'failed';
+  const retentionPrechecks = new Map<ExpiredFile, RetentionPrecheck>();
+  const queueDependenciesAvailable = Boolean(
+    getExistingConversationIds &&
+      getLiveFileReferenceIds &&
+      findFileById &&
+      incrementConversationFileRetentionAttempts &&
+      deferConversationFileRetention,
+  );
+  if (conversationRetentionOnly && queueDependenciesAvailable) {
+    const groups = new Map<
+      string,
+      { userId: string; tenantId?: string | null; files: ExpiredFile[] }
+    >();
+    for (const file of files) {
+      if ((file.conversationRetentionIds?.length ?? 0) === 0) continue;
+      const userId = typeof file.user === 'string' ? file.user : file.user?.toString?.();
+      if (!userId) continue;
+      const key = JSON.stringify([userId, file.tenantId ?? null]);
+      const group = groups.get(key) ?? { userId, tenantId: file.tenantId, files: [] };
+      group.files.push(file);
+      groups.set(key, group);
+    }
+    for (const { userId, tenantId, files: scopedFiles } of groups.values()) {
+      const conversationIds = [
+        ...new Set(scopedFiles.flatMap((file) => file.conversationRetentionIds ?? [])),
+      ];
+      let existing: Set<string>;
+      try {
+        existing = new Set(
+          await getExistingConversationIds!({ userId, tenantId, conversationIds }),
+        );
+      } catch (error) {
+        logger.error('[sweepExpiredFiles] Error prechecking retired conversations:', error);
+        for (const file of scopedFiles) retentionPrechecks.set(file, 'failed');
+        continue;
+      }
+      const unreferencedCandidates = scopedFiles.filter((file) => {
+        if ((file.conversationRetentionIds ?? []).some((id) => existing.has(id))) {
+          retentionPrechecks.set(file, 'pending');
+          return false;
+        }
+        return true;
+      });
+      if (unreferencedCandidates.length === 0) continue;
+      try {
+        const liveIds = new Set(
+          await getLiveFileReferenceIds!({
+            userId,
+            tenantId,
+            fileIds: [...new Set(unreferencedCandidates.map((file) => file.file_id))],
+            excludeConversationIds: [],
+          }),
+        );
+        for (const file of unreferencedCandidates) {
+          if (liveIds.has(file.file_id)) retentionPrechecks.set(file, 'referenced');
+        }
+      } catch (error) {
+        logger.error('[sweepExpiredFiles] Error prechecking live file references:', error);
+        for (const file of unreferencedCandidates) retentionPrechecks.set(file, 'failed');
+      }
+    }
+  }
 
   for (const file of files) {
     const userId = typeof file.user === 'string' ? file.user : file.user?.toString?.();
@@ -333,6 +502,45 @@ export async function sweepExpiredFiles(
       continue;
     }
 
+    /* An independently configured `expiredAt` remains authoritative in the
+     * ordinary file-expiry sweep. Conversation reference fencing applies
+     * only to the dedicated conversation-retention queue. */
+    const queuedConversationIds = conversationRetentionOnly
+      ? [...new Set(file.conversationRetentionIds ?? [])]
+      : [];
+    if (queuedConversationIds.length > 0) {
+      if (!queueDependenciesAvailable) {
+        logger.error(
+          `[sweepExpiredFiles] Conversation retention dependencies are unavailable for ${file.file_id}`,
+        );
+        await recordFailure(file);
+        continue;
+      }
+      const precheck = retentionPrechecks.get(file);
+      if (precheck === 'failed') {
+        await recordFailure(file);
+        continue;
+      }
+      if (precheck === 'pending' || precheck === 'referenced') {
+        try {
+          await deferConversationFileRetention!(
+            { file_id: file.file_id, userId, tenantId: file.tenantId },
+            new Date(sweepStartedAt + getFileRetentionSweepInterval()),
+          );
+        } catch (error) {
+          logger.error(
+            `[sweepExpiredFiles] Error deferring protected retention file ${file.file_id}:`,
+            error,
+          );
+          await recordFailure(file);
+          continue;
+        }
+        if (precheck === 'pending') pending++;
+        else preserved++;
+        continue;
+      }
+    }
+
     try {
       resolvedAppConfig = await resolveExpiredFileSweepConfig({
         appConfig: resolvedAppConfig,
@@ -340,7 +548,67 @@ export async function sweepExpiredFiles(
         loadAppConfig,
       });
       const req = createExpiredFileSweepRequest({ appConfig: resolvedAppConfig, file, userId });
-      const { deletedFileIds, failedFileIds } = await processDeleteRequest({ req, files: [file] });
+      let becameReferenced = false;
+      const beforeDelete =
+        queuedConversationIds.length === 0 || !getLiveFileReferenceIds
+          ? undefined
+          : async (): Promise<void> => {
+              let ambiguousProviderIdCheck = Promise.resolve(false);
+              if (checkOpenAIStorage(file.source)) {
+                ambiguousProviderIdCheck =
+                  file._id == null || !hasAmbiguousProviderFileId
+                    ? Promise.resolve(true)
+                    : hasAmbiguousProviderFileId({
+                        file_id: file.file_id,
+                        source: file.source!,
+                        fileRecordId: file._id,
+                      });
+              }
+              const [liveIds, current, ambiguousProviderId] = await Promise.all([
+                getLiveFileReferenceIds({
+                  userId,
+                  tenantId: file.tenantId,
+                  fileIds: [file.file_id],
+                  excludeConversationIds: [],
+                }),
+                findFileById?.(
+                  file.file_id,
+                  file._id != null
+                    ? { _id: file._id }
+                    : { user: userId, tenantId: file.tenantId ?? null },
+                ),
+                ambiguousProviderIdCheck,
+              ]);
+              if (current == null) {
+                throw new Error('Claimed retention file disappeared before reference check');
+              }
+              /* Chat and queued-turn writers increment usage before persisting
+               * their reference. If that handshake won the race before this
+               * claim, preserve one pass even when the reference write has not
+               * become visible yet. Claim-first writers are rejected by
+               * updateFileUsage's storage-operation fence. */
+              if (
+                liveIds.includes(file.file_id) ||
+                current.usage !== file.usage ||
+                ambiguousProviderId
+              ) {
+                becameReferenced = true;
+                throw new ReferencedRetentionFileError();
+              }
+            };
+      const { deletedFileIds, failedFileIds } = await processDeleteRequest({
+        req,
+        files: [file],
+        beforeDelete,
+      });
+      if (becameReferenced && deferConversationFileRetention) {
+        await deferConversationFileRetention(
+          { file_id: file.file_id, userId, tenantId: file.tenantId },
+          new Date(sweepStartedAt + getFileRetentionSweepInterval()),
+        );
+        preserved++;
+        continue;
+      }
       if (failedFileIds.includes(file.file_id)) {
         await recordFailure(file);
         continue;
@@ -360,13 +628,64 @@ export async function sweepExpiredFiles(
     }
   }
 
-  if (deleted > 0 || failed > 0) {
+  if (deleted > 0 || failed > 0 || preserved > 0 || pending > 0) {
     logger.info(
-      `[sweepExpiredFiles] Processed ${files.length} expired files: ${deleted} deleted, ${failed} failed`,
+      `[sweepExpiredFiles] Processed ${files.length} expired files: ${deleted} deleted, ${failed} failed, ${preserved} preserved, ${pending} pending`,
     );
   }
 
-  return { scanned: files.length, deleted, failed };
+  return { scanned: files.length, deleted, failed, preserved, pending };
+}
+
+/**
+ * Drains a bounded snapshot in multiple batches. Files already seen in this
+ * run are excluded from later batches, so a failed deferral cannot monopolize
+ * the head of the due queue and starve files behind it.
+ */
+export async function drainExpiredFiles(
+  { maxBatches = 100, ...options }: ExpiredFileDrainOptions | undefined = {},
+  dependencies: SweepDependencies,
+): Promise<ExpiredFileSweepResult> {
+  const batchLimit = Math.max(1, Math.floor(options.limit ?? 100));
+  const boundedBatches = Math.max(1, Math.floor(maxBatches));
+  const excludedFileIds = new Set<string>();
+  const aggregate: ExpiredFileSweepResult = {
+    scanned: 0,
+    deleted: 0,
+    failed: 0,
+    preserved: 0,
+    pending: 0,
+  };
+  const candidateFileIds: string[] = [];
+
+  for (let batch = 0; batch < boundedBatches; batch++) {
+    let batchFileIds: string[] = [];
+    const result = await sweepExpiredFiles(
+      { ...options, limit: batchLimit },
+      {
+        ...dependencies,
+        getExpiredFiles: async (limit, queryOptions) => {
+          const files = await dependencies.getExpiredFiles(limit, {
+            ...queryOptions,
+            excludeFileIds: [...excludedFileIds],
+          });
+          batchFileIds = (files ?? []).map((file) => file.file_id);
+          return files;
+        },
+      },
+    );
+    for (const fileId of batchFileIds) excludedFileIds.add(fileId);
+    aggregate.scanned += result.scanned;
+    aggregate.deleted += result.deleted;
+    aggregate.failed += result.failed;
+    aggregate.preserved += result.preserved;
+    aggregate.pending += result.pending;
+    if (result.candidateFileIds) candidateFileIds.push(...result.candidateFileIds);
+    if (result.scanned < batchLimit) break;
+  }
+
+  if (options.preview) aggregate.candidateFileIds = candidateFileIds;
+  return aggregate;
 }
 
 /** Joins configuration readiness with distributed or primary-assigned ownership. */

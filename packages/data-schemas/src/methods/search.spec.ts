@@ -42,6 +42,17 @@ describe('deleteUserSearchIndexes', () => {
     await expect(methods.deleteUserSearchIndexes(userId)).resolves.toBeUndefined();
   });
 
+  it('limits retention to the exact owner and conversation in both indexes', async () => {
+    const conversations = jest.fn().mockResolvedValue(undefined);
+    const messages = jest.fn().mockResolvedValue(undefined);
+    const methods = createSearchMethods(mongooseWith(conversations, messages));
+    expect(() => methods.deleteConversationSearchIndexes(userId, '')).toThrow();
+    expect(conversations).not.toHaveBeenCalled();
+    await methods.deleteConversationSearchIndexes(userId, 'expired-chat');
+    expect(conversations).toHaveBeenCalledWith(userId, 'expired-chat');
+    expect(messages).toHaveBeenCalledWith(userId, 'expired-chat');
+  });
+
   it('deletes the exact owner from both indexes', async () => {
     process.env.SEARCH = 'true';
     const conversationDelete = jest.fn().mockResolvedValue(undefined);

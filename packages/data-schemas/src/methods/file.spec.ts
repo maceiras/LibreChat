@@ -2037,6 +2037,123 @@ describe('File Methods', () => {
   });
 
   describe('getExpiredFiles', () => {
+    it('detects an ambiguous provider id held by another file row', async () => {
+      const fileId = `provider_${uuidv4()}`;
+      const first = new mongoose.Types.ObjectId();
+      const second = new mongoose.Types.ObjectId();
+      await File.collection.insertMany([
+        {
+          _id: first,
+          file_id: fileId,
+          source: FileSources.openai,
+          user: new mongoose.Types.ObjectId(),
+        },
+        {
+          _id: second,
+          file_id: fileId,
+          source: FileSources.openai,
+          user: new mongoose.Types.ObjectId(),
+        },
+      ]);
+
+      await expect(
+        fileMethods.hasAmbiguousProviderFileId({
+          file_id: fileId,
+          source: FileSources.openai,
+          fileRecordId: first,
+        }),
+      ).resolves.toBe(true);
+      await File.collection.deleteOne({ _id: second });
+      await expect(
+        fileMethods.hasAmbiguousProviderFileId({
+          file_id: fileId,
+          source: FileSources.openai,
+          fileRecordId: first,
+        }),
+      ).resolves.toBe(false);
+    });
+
+    it('durably queues and selects only conversation-retention files', async () => {
+      const userId = new mongoose.Types.ObjectId();
+      const queuedId = uuidv4();
+      const otherId = uuidv4();
+      for (const fileId of [queuedId, otherId]) {
+        await fileMethods.createFile(
+          {
+            file_id: fileId,
+            user: userId,
+            filename: `${fileId}.txt`,
+            filepath: `/uploads/${fileId}.txt`,
+            type: 'text/plain',
+            bytes: 100,
+            ...(fileId === queuedId
+              ? {
+                  expiresAt: new Date('2030-01-01T01:00:00.000Z'),
+                  temp_file_id: 'temporary-upload',
+                }
+              : {}),
+          },
+          true,
+        );
+      }
+      const queuedAt = new Date('2029-12-31T00:00:00.000Z');
+
+      expect(
+        await Promise.all([
+          fileMethods.enqueueConversationFileRetention({
+            userId: userId.toString(),
+            conversationIds: ['conversation-a'],
+            fileIds: [queuedId],
+            queuedAt,
+          }),
+          fileMethods.enqueueConversationFileRetention({
+            userId: userId.toString(),
+            conversationIds: ['conversation-b'],
+            fileIds: [queuedId],
+            queuedAt,
+          }),
+        ]),
+      ).toEqual([1, 1]);
+
+      const files = await fileMethods.getExpiredFiles(100, {
+        now: new Date('2030-01-01T00:00:00.000Z'),
+        conversationRetentionOnly: true,
+      });
+      expect(files.map((file) => file.file_id)).toEqual([queuedId]);
+      expect(files[0].conversationRetentionIds).toEqual(
+        expect.arrayContaining(['conversation-a', 'conversation-b']),
+      );
+      expect(files[0].conversationRetentionQueuedAt).toEqual(queuedAt);
+      expect(files[0].conversationRetentionDueAt).toEqual(queuedAt);
+      expect(files[0].expiredAt).toBeUndefined();
+      expect(files[0].expiresAt).toBeUndefined();
+      expect(files[0].temp_file_id).toBeUndefined();
+      expect(await fileMethods.getFiles({ file_id: queuedId })).toHaveLength(1);
+
+      expect(
+        await fileMethods.incrementConversationFileRetentionAttempts({
+          file_id: queuedId,
+          userId: userId.toString(),
+        }),
+      ).toBe(1);
+      await fileMethods.deferConversationFileRetention(
+        { file_id: queuedId, userId: userId.toString() },
+        new Date('2030-01-02T00:00:00.000Z'),
+      );
+      expect(
+        await fileMethods.getExpiredFiles(100, {
+          now: new Date('2030-01-01T00:00:00.000Z'),
+          conversationRetentionOnly: true,
+        }),
+      ).toEqual([]);
+      expect(
+        await fileMethods.getExpiredFiles(100, {
+          now: new Date('2030-01-03T00:00:00.000Z'),
+          conversationRetentionOnly: true,
+        }),
+      ).toHaveLength(1);
+    });
+
     it('returns only files whose expiredAt date has passed', async () => {
       const userId = new mongoose.Types.ObjectId();
       const now = new Date('2030-01-01T00:00:00.000Z');
@@ -3531,6 +3648,38 @@ describe('File Methods', () => {
       });
       expect(changedContent?.updatedAt?.getTime()).toBeGreaterThan(contentUpdatedAt.getTime());
     });
+
+    it('cannot adopt a file after deletion has been claimed', async () => {
+      const fileId = uuidv4();
+      const userId = new mongoose.Types.ObjectId();
+      await fileMethods.createFile({
+        file_id: fileId,
+        user: userId,
+        filename: 'claimed.txt',
+        filepath: '/uploads/claimed.txt',
+        type: 'text/plain',
+        bytes: 100,
+        usage: 0,
+      });
+      await mongoose.models.File.updateOne(
+        { file_id: fileId },
+        {
+          $set: {
+            'storageOperations.deleting': 'claim-token',
+            'storageOperations.deletionPending': true,
+          },
+        },
+        { timestamps: false },
+      );
+
+      const updated = await fileMethods.updateFileUsage({
+        file_id: fileId,
+        user: userId.toString(),
+      });
+
+      expect(updated).toBeNull();
+      expect((await fileMethods.findFileById(fileId))?.usage).toBe(0);
+    });
   });
 
   describe('updateFilesUsage', () => {
@@ -3756,6 +3905,25 @@ describe('File Methods', () => {
       expect(file.expiresAt!.getTime()).toBeLessThanOrEqual(
         file.createdAt.getTime() + HOLD.maxLifetimeMs,
       );
+    });
+
+    it('cannot renew a temporary file after deletion has been claimed', async () => {
+      const userId = new mongoose.Types.ObjectId();
+      const originalExpiry = new Date(Date.now() + 60_000);
+      const fileId = await seedTempFile(userId, originalExpiry);
+      await mongoose.models.File.updateOne(
+        { file_id: fileId },
+        {
+          $set: {
+            'storageOperations.deleting': 'claim-token',
+            'storageOperations.deletionPending': true,
+          },
+        },
+        { timestamps: false },
+      );
+
+      expect(await fileMethods.extendFilesTTL([fileId], HOLD, { user: userId.toString() })).toBe(0);
+      expect((await readFile(fileId)).expiresAt).toEqual(originalExpiry);
     });
 
     /** The bound that makes the endpoint safe to expose: every renewal is

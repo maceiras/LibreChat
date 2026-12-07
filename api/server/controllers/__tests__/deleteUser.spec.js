@@ -131,6 +131,7 @@ jest.mock('~/models', () => ({
   deleteUserChatProjects: jest.fn(),
   deleteUserToolFavorites: jest.fn(),
   deleteRefreshTokenBridges: jest.fn(),
+  deleteConversationRetentionJobsForUser: jest.fn().mockResolvedValue(0),
   deleteAllAgentQueuedTurnsForUser: jest.fn(),
   deleteSchedulesByUser: (...args) => mockDeleteSchedulesByUser(...args),
   getSoleOwnedResourceIds: jest.fn().mockResolvedValue([]),

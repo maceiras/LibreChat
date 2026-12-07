@@ -60,6 +60,14 @@ export type DeleteFilesOptions = {
   userId: string;
 };
 
+export type ConversationFileRetentionBatch = {
+  userId: string;
+  tenantId?: string | null;
+  conversationIds: string[];
+  fileIds: string[];
+  queuedAt?: Date;
+};
+
 export type ClearFileCodeEnvRefsParams = {
   file_id: string;
   userId: string;
@@ -260,6 +268,14 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   llmDeliveryPath?: string;
   expiresAt?: Date;
   expiredAt?: Date | null;
+  /** Conversation ids whose canonical deletion made this file a retention candidate. */
+  conversationRetentionIds?: string[];
+  /** Durable enqueue time for conversation-driven cleanup. */
+  conversationRetentionQueuedAt?: Date;
+  /** Earliest time the conversation-driven cleanup worker may retry this file. */
+  conversationRetentionDueAt?: Date;
+  /** Consecutive storage failures in the conversation-driven cleanup queue. */
+  conversationRetentionAttempts?: number;
   /**
    * Consecutive failed retention-sweep deletions. The sweep backs off
    * between attempts and parks the file once this reaches the configured

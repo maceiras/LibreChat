@@ -4,12 +4,13 @@ import { isValidObjectIdString } from '~/utils/objectId';
 export interface SearchMethods {
   /** Strictly removes one user's content from every application search index. */
   deleteUserSearchIndexes(userId: string): Promise<void>;
+  deleteConversationSearchIndexes(userId: string, conversationId: string): Promise<void>;
 }
 
 const searchEnabled = (): boolean => process.env.SEARCH?.trim().toLowerCase() === 'true';
 
 export function createSearchMethods(mongoose: typeof import('mongoose')): SearchMethods {
-  async function deleteUserSearchIndexes(userId: string): Promise<void> {
+  async function eraseIndexes(userId: string, conversationId?: string): Promise<void> {
     if (!isValidObjectIdString(userId)) {
       throw new TypeError('Invalid user ID for search erasure');
     }
@@ -30,7 +31,11 @@ export function createSearchMethods(mongoose: typeof import('mongoose')): Search
         if (typeof model?.deleteUserFromMeili !== 'function') {
           throw new Error('Search erasure integration is incomplete');
         }
-        await model.deleteUserFromMeili(canonicalUserId);
+        if (conversationId === undefined) {
+          await model.deleteUserFromMeili(canonicalUserId);
+        } else {
+          await model.deleteUserFromMeili(canonicalUserId, conversationId);
+        }
       }),
     );
     for (const result of results) {
@@ -40,5 +45,13 @@ export function createSearchMethods(mongoose: typeof import('mongoose')): Search
     }
   }
 
-  return { deleteUserSearchIndexes };
+  return {
+    deleteUserSearchIndexes: (userId) => eraseIndexes(userId),
+    deleteConversationSearchIndexes(userId, conversationId) {
+      if (typeof conversationId !== 'string' || !conversationId.trim()) {
+        throw new TypeError('Missing conversation ID for search erasure');
+      }
+      return eraseIndexes(userId, conversationId);
+    },
+  };
 }

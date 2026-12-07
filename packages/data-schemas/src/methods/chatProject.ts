@@ -572,6 +572,8 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         { $or: [{ embedded: true }, { 'metadata.searchDestination': true }] },
         { $or: [{ expiredAt: null }, { expiredAt: { $gt: new Date() } }] },
       ],
+      'storageOperations.deletionPending': { $ne: true },
+      'storageOperations.deleting': { $exists: false },
     })
       .select('_id file_id expiresAt temp_file_id')
       .lean();
@@ -580,7 +582,14 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     }
 
     const released = await File.updateOne(
-      { _id: file._id, file_id: fileId, user, tenantId: project.tenantId ?? null },
+      {
+        _id: file._id,
+        file_id: fileId,
+        user,
+        tenantId: project.tenantId ?? null,
+        'storageOperations.deletionPending': { $ne: true },
+        'storageOperations.deleting': { $exists: false },
+      },
       { $unset: { expiresAt: '', temp_file_id: '' } },
       { timestamps: false },
     );
@@ -606,7 +615,13 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     /** A file deleted between the release and the attach has already run its project
      *  cleanup, so the reference added after it would dangle; take it back out. */
     const dropIfFileDeleted = async (attached: IChatProject): Promise<IChatProject> => {
-      if (await File.exists({ _id: file._id })) {
+      if (
+        await File.exists({
+          _id: file._id,
+          'storageOperations.deletionPending': { $ne: true },
+          'storageOperations.deleting': { $exists: false },
+        })
+      ) {
         return attached;
       }
       await ChatProject.updateOne(

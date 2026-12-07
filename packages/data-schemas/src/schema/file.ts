@@ -245,6 +245,19 @@ const file: Schema<IMongoFile> = new Schema(
        * backing storage first, then removes this metadata record. */
       type: Date,
     },
+    conversationRetentionIds: {
+      type: [String],
+      default: undefined,
+    },
+    conversationRetentionQueuedAt: {
+      type: Date,
+    },
+    conversationRetentionDueAt: {
+      type: Date,
+    },
+    conversationRetentionAttempts: {
+      type: Number,
+    },
     deletionAttempts: {
       /* Consecutive failed sweep deletions, driving the backoff below. A
        * file at or past `FILE_RETENTION_SWEEP_MAX_ATTEMPTS` is parked
@@ -264,6 +277,13 @@ const file: Schema<IMongoFile> = new Schema(
 );
 
 file.index({ expiredAt: 1 });
+file.index(
+  { conversationRetentionDueAt: 1 },
+  {
+    name: 'conversation_retention_files_due',
+    partialFilterExpression: { conversationRetentionDueAt: { $type: 'date' } },
+  },
+);
 file.index(
   { user: 1, tenantId: 1, context: 1, _id: -1 },
   { name: 'project_file_picker', partialFilterExpression: { embedded: true } },

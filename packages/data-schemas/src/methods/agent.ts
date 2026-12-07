@@ -1808,6 +1808,29 @@ export function createAgentMethods(
     if (!agent) {
       throw new Error('Agent not found for adding resource file');
     }
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const backingScope = {
+      file_id,
+      user: updatingUserId ?? agent.author,
+      tenantId: agent.tenantId ?? null,
+    };
+    const deletionClaim = {
+      ...backingScope,
+      $or: [
+        { 'storageOperations.deletionPending': true },
+        { 'storageOperations.deleting': { $exists: true } },
+      ],
+    };
+    const backingFile = await File.findOne(backingScope, {
+      _id: 1,
+      storageOperations: 1,
+    }).lean<Pick<IMongoFile, '_id' | 'storageOperations'> | null>();
+    if (
+      backingFile?.storageOperations?.deletionPending === true ||
+      backingFile?.storageOperations?.deleting != null
+    ) {
+      throw new Error('File unavailable for adding as an agent resource');
+    }
     const fileIdsPath = `tool_resources.${tool_resource}.file_ids`;
     await Agent.updateOne(
       {
@@ -1832,6 +1855,29 @@ export function createAgentMethods(
       updatingUserId,
     });
     if (updatedAgent) {
+      /* If deletion claimed the backing row after the preflight, either its
+       * post-claim live-reference check observed this update and will defer,
+       * or this compensation removes the reference before deletion commits. */
+      const sameBackingFileAvailable =
+        backingFile == null
+          ? !(await File.exists(deletionClaim))
+          : Boolean(
+              await File.exists({
+                _id: backingFile._id,
+                file_id,
+                'storageOperations.deletionPending': { $ne: true },
+                'storageOperations.deleting': { $exists: false },
+              }),
+            );
+      if (!sameBackingFileAvailable) {
+        await Agent.updateOne(searchParameter, {
+          $pull: {
+            [fileIdsPath]: file_id,
+            [`versions.$[].${fileIdsPath}`]: file_id,
+          },
+        });
+        throw new Error('File unavailable for adding as an agent resource');
+      }
       return updatedAgent;
     } else {
       throw new Error('Agent not found for adding resource file');
@@ -1911,12 +1957,14 @@ export function createAgentMethods(
 
     const Agent = mongoose.models.Agent as Model<IAgent>;
 
-    const orQuery = TOOL_RESOURCE_KEYS.map((key) => ({
-      [`tool_resources.${key}.file_ids`]: { $in: orphaned },
-    }));
+    const orQuery = TOOL_RESOURCE_KEYS.flatMap((key) => [
+      { [`tool_resources.${key}.file_ids`]: { $in: orphaned } },
+      { [`versions.tool_resources.${key}.file_ids`]: { $in: orphaned } },
+    ]);
 
     const pullAllOps = TOOL_RESOURCE_KEYS.reduce<Record<string, string[]>>((acc, key) => {
       acc[`tool_resources.${key}.file_ids`] = orphaned;
+      acc[`versions.$[].tool_resources.${key}.file_ids`] = orphaned;
       return acc;
     }, {});
 

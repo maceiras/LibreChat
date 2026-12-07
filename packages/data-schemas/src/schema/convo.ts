@@ -92,6 +92,17 @@ const convoSchema: Schema<IConversation> = new Schema(
       _id: false,
       default: undefined,
     },
+    /** Retention claims are server-owned and are not conversation activity. */
+    retentionDeletion: {
+      type: {
+        intentId: { type: String, required: true },
+        cutoff: { type: Date, required: true },
+        claimedAt: { type: Date, required: true },
+      },
+      _id: false,
+      default: undefined,
+      select: false,
+    },
     /** Mongo-backed continuation lease shared by every API replica. */
     subagentThreadLease: {
       type: {
@@ -473,6 +484,8 @@ convoSchema.index({ user: 1, pinned: 1, updatedAt: -1, _id: -1 });
 convoSchema.index({ user: 1, updatedAt: -1, _id: -1 });
 
 convoSchema.index({ user: 1, isTemporary: 1, expiredAt: 1 });
+/** Global keyset scan used by the inactive-conversation retention worker. */
+convoSchema.index({ updatedAt: 1, _id: 1 }, { name: 'conversation_retention_inactivity' });
 /** Owner-scoped child-thread cascade lookup used when a parent is deleted. */
 convoSchema.index({ user: 1, 'subagentThread.parentConversationId': 1 });
 convoSchema.index({ user: 1, 'subagentThreadLease.expiresAt': 1 });

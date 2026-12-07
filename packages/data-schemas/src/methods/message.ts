@@ -13,10 +13,10 @@ import type { AppConfig, IConversation, IMessage } from '~/types';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
+import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
@@ -1101,6 +1101,59 @@ export function createMessageMethods(
   mongoose: typeof import('mongoose'),
   deps: MessageDependencies = {},
 ): MessageMethods {
+  async function admitConversationActivity(
+    userId: string,
+    conversationId: string,
+    tenantId?: string,
+  ): Promise<void> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation> | undefined;
+    if (!Conversation) return;
+    const tenantFilter = tenantId == null ? { tenantId: { $exists: false } } : { tenantId };
+    const activity = await Conversation.updateOne(
+      {
+        user: userId,
+        conversationId,
+        ...tenantFilter,
+        retentionDeletion: { $exists: false },
+      },
+      { $max: { updatedAt: new Date() } },
+      { timestamps: false, session: deps.saveSession },
+    );
+    if (activity.matchedCount === 1) return;
+
+    const jobId = `${tenantId ?? '__tenantless__'}:${userId}:${conversationId}`;
+    const retentionJob = mongoose.models.ConversationRetentionJob as
+      | Model<{ _id: string }>
+      | undefined;
+    const [claimed, pendingJob] = await Promise.all([
+      Conversation.exists({
+        user: userId,
+        conversationId,
+        ...tenantFilter,
+        retentionDeletion: { $exists: true },
+      }).session(deps.saveSession ?? null),
+      retentionJob
+        ?.exists({
+          $or: [
+            { _id: jobId },
+            { userId, tenantId: tenantId ?? null, conversationIds: conversationId },
+          ],
+        })
+        .session(deps.saveSession ?? null) ?? null,
+    ]);
+    if (claimed || pendingJob) {
+      throw new Error('Conversation is pending retention deletion.');
+    }
+  }
+
+  function messageTenantId(params: Pick<Partial<IMessage>, 'tenantId'>): string | undefined {
+    if (typeof params.tenantId === 'string') return params.tenantId;
+    const activeTenant = tenantStorage.getStore()?.tenantId;
+    return typeof activeTenant === 'string' && activeTenant !== SYSTEM_TENANT_ID
+      ? activeTenant
+      : undefined;
+  }
+
   async function claimOpenAIContainer({
     userId,
     conversationId,
@@ -1275,6 +1328,7 @@ export function createMessageMethods(
     }
 
     try {
+      await admitConversationActivity(userId, conversationId, messageTenantId(params));
       const Message = mongoose.models.Message as Model<IMessage>;
       const update: Record<string, unknown> = {
         ...params,

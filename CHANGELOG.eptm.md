@@ -7,6 +7,8 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-07
 
+- Add scheduled V2 retention for inactive conversations, with durable recovery for
+  related data and reference checks before removing attachment storage.
 - Require a live LibreChat session, the deployment-wide `ADMIN` role, `access:admin` and
   two-factor authentication to open the V2 administrator panel. Account deletion also checks
   that the bearer token belongs to the signed-in administrator and requires `manage:users`.

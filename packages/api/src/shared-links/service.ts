@@ -279,12 +279,22 @@ export async function deleteSharedLinkWithCleanup(
   return result;
 }
 
+async function removeSharedLinkPermissions(ids: string[]): Promise<void> {
+  if (ids.length > 0) {
+    await cleanupBulkSharedLinkPermissions(ids);
+  }
+}
+
 export async function deleteConvoSharedLinksWithCleanup(
   user: string,
   conversationId: string,
+  options: { awaitCleanup?: boolean; tenantId?: string | null } = {},
 ): Promise<{ message: string; deletedCount: number }> {
-  const { deletedIds, ...result } = await getMethods().deleteConvoSharedLink(user, conversationId);
-  if (deletedIds.length > 0) {
+  const { deletedIds, ...result } = await getMethods().deleteConvoSharedLink(user, conversationId, {
+    beforeDelete: options.awaitCleanup ? removeSharedLinkPermissions : undefined,
+    tenantId: options.tenantId,
+  });
+  if (!options.awaitCleanup && deletedIds.length > 0) {
     cleanupBulkSharedLinkPermissions(deletedIds).catch((err) => {
       logger.error('[deleteConvoSharedLinksWithCleanup] ACL cleanup failed', {
         conversationId,
@@ -301,13 +311,7 @@ export async function deleteAllSharedLinksWithCleanup(
 ): Promise<{ message: string; deletedCount: number }> {
   const { deletedIds, ...result } = await getMethods().deleteAllSharedLinks(
     user,
-    options.awaitCleanup
-      ? async (ids) => {
-          if (ids.length > 0) {
-            await cleanupBulkSharedLinkPermissions(ids);
-          }
-        }
-      : undefined,
+    options.awaitCleanup ? removeSharedLinkPermissions : undefined,
   );
   if (!options.awaitCleanup && deletedIds.length > 0) {
     cleanupBulkSharedLinkPermissions(deletedIds).catch((err) => {

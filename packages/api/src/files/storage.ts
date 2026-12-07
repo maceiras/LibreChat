@@ -89,6 +89,7 @@ export function createDeleteFileWithSecondaryStorage<
   getDeleteFile,
   clearFileEmbeddings,
   isFileStorageClean,
+  beforeDelete,
   fileStorage,
   logger,
 }: {
@@ -97,6 +98,8 @@ export function createDeleteFileWithSecondaryStorage<
   getDeleteFile: (source: string) => DeleteStorageFile<TRequest, TFile>;
   clearFileEmbeddings: (data: ClearFileEmbeddingsParams) => Promise<boolean>;
   isFileStorageClean: (data: FileStorageCleanupParams) => Promise<boolean>;
+  /** Runs after the durable deletion claim is acquired and before any storage is touched. */
+  beforeDelete?: (file: TFile) => Promise<void>;
   fileStorage: FileDeleteStorage;
   logger: { warn: (message: string, error: unknown) => void };
 }): DeleteStorageFile<TRequest, TFile, TClient> {
@@ -120,6 +123,7 @@ export function createDeleteFileWithSecondaryStorage<
       primaryDeleted: (confirmed?: boolean) => void,
       onOutcomeUnknown: () => void,
     ): Promise<void> => {
+      await beforeDelete?.(file);
       const secondaries: Array<DeleteStorageFile<TRequest, TFile>> = [];
       let vectorIndex = -1;
       if (file.embedded === true && source !== FileSources.vectordb) {

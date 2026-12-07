@@ -103,6 +103,14 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
     { user: userId, file_id: `file-b-${user}`, filepath: '/uploads/b', source: 's3' },
   ]);
   await model('Conversation').insertOne({ user, conversationId: `convo-${user}` });
+  await methods.beginConversationRetentionJob({
+    userId: user,
+    tenantId: null,
+    rootConversationId: `convo-${user}`,
+    conversationIds: [`convo-${user}`],
+    cutoff: new Date(),
+    now: new Date(),
+  });
   await model('Transaction').insertOne({ user: userId, tokenType: 'prompt', rawAmount: -1 });
   await model('ToolFavorite').insertOne({ user: userId, itemType: 'tool', itemId: 'web' });
   await model('ChatProject').insertOne({ user, name: `project-${user}` });
@@ -189,6 +197,7 @@ describe('eraseUserData', () => {
     expect(checkpointDeletion.remember).toHaveBeenCalledWith([`convo-${user}`]);
     expect(order.slice(0, 3)).toEqual(['remember', 'cleanup', 'acknowledge']);
     expect(await count('Conversation', { user })).toBe(0);
+    expect(await count('ConversationRetentionJob', { userId: user })).toBe(0);
 
     expect(deps.deleteStoredFiles).toHaveBeenCalledTimes(1);
     const storedFiles = (deps.deleteStoredFiles as jest.Mock).mock.calls[0][0];
@@ -221,6 +230,7 @@ describe('eraseUserData', () => {
     expect(await count('SharedLink', { user: otherId.toString() })).toBe(1);
     expect(await count('File', { user: otherId })).toBe(2);
     expect(await count('Conversation', { user: otherId.toString() })).toBe(1);
+    expect(await count('ConversationRetentionJob', { userId: otherId.toString() })).toBe(1);
     expect(await count('ToolFavorite', { user: otherId })).toBe(1);
     expect(await count('ChatProject', { user: otherId.toString() })).toBe(1);
     expect(await count('AgentQueuedTurn', { user: otherId })).toBe(1);

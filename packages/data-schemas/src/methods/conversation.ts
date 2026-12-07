@@ -33,6 +33,7 @@ import type {
   IUser,
 } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
+import type { IConversationRetentionJob } from './conversationRetention';
 import type { MessageMethods } from './message';
 import {
   MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS,
@@ -653,6 +654,8 @@ export interface ConversationMethods {
     options?: {
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       allowEmpty?: boolean;
+      /** Restricts every deletion wave to rows atomically claimed by this retention intent. */
+      retentionIntentId?: string;
     },
   ): Promise<DeleteResult & { messages: DeleteResult; conversationIds: string[] }>;
   archiveAllConvos(user: string): Promise<{ archivedCount: number }>;
@@ -2108,10 +2111,53 @@ export function createConversationMethods(
     tenantId?: string;
   }): Promise<ISubagentThreadReservation> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const lineage = input.conversation.subagentThread;
+    if (lineage == null) {
+      throw new Error('Subagent thread lineage is required.');
+    }
+    const tenantFilter =
+      input.tenantId == null ? { tenantId: { $exists: false } } : { tenantId: input.tenantId };
+    const RetentionJob = mongoose.models.ConversationRetentionJob as
+      | Model<IConversationRetentionJob>
+      | undefined;
+    const rootAdmission = await Conversation.updateOne(
+      {
+        user: input.user,
+        conversationId: lineage.rootConversationId,
+        ...tenantFilter,
+        retentionDeletion: { $exists: false },
+      },
+      { $max: { updatedAt: new Date() } },
+      { timestamps: false },
+    );
+    if (rootAdmission.matchedCount !== 1) {
+      const tenantKey = input.tenantId ?? '__tenantless__';
+      const jobId = `${tenantKey}:${input.user}:${lineage.rootConversationId}`;
+      const [rootExists, pendingJob] = await Promise.all([
+        Conversation.exists({
+          user: input.user,
+          conversationId: lineage.rootConversationId,
+          ...tenantFilter,
+        }),
+        RetentionJob?.exists({ _id: jobId }) ?? null,
+      ]);
+      if (rootExists || pendingJob) {
+        throw new Error('Subagent root is pending retention deletion.');
+      }
+    }
+    const pendingChild = await RetentionJob?.exists({
+      userId: input.user,
+      tenantId: input.tenantId ?? null,
+      conversationIds: input.conversationId,
+    });
+    if (pendingChild) {
+      throw new Error('Subagent thread is pending retention deletion.');
+    }
     const filter = {
       user: input.user,
       conversationId: input.conversationId,
-      ...(input.tenantId == null ? { tenantId: { $exists: false } } : { tenantId: input.tenantId }),
+      ...tenantFilter,
+      retentionDeletion: { $exists: false },
     };
     try {
       const result = (await Conversation.findOneAndUpdate(
@@ -2477,6 +2523,7 @@ export function createConversationMethods(
       delete update.initial_agent_id;
       delete update.titleSetByUser;
       delete update.titleRevision;
+      delete update.retentionDeletion;
       if (metadata?.titleSource === 'manual') {
         update.titleSetByUser = true;
       }
@@ -2507,6 +2554,7 @@ export function createConversationMethods(
       delete unsetFields.initial_agent_id;
       delete unsetFields.titleSetByUser;
       delete unsetFields.titleRevision;
+      delete unsetFields.retentionDeletion;
       delete unsetFields.toolApprovalAllows;
       stripFields(unsetFields, LANE_PRIVATE_FIELDS);
       delete unsetFields.codeEnvironmentRevision;
@@ -2701,6 +2749,7 @@ export function createConversationMethods(
       const baseFilter = {
         conversationId,
         user: userId,
+        retentionDeletion: { $exists: false },
         // Initial ID assignment must never match a source inserted after the
         // absence check. Upsert may create the new ID, but cannot rename that row.
         ...(replacingConversationId ? { _id: { $exists: false } } : {}),
@@ -2721,6 +2770,31 @@ export function createConversationMethods(
           session: deps?.saveSession,
           ...timestampOptions,
         }) as unknown as Promise<ConversationUpdateResult>;
+      const throwIfRetentionClaimed = async (): Promise<void> => {
+        const activeTenant = getTenantId();
+        const tenantId =
+          activeTenant == null || activeTenant === SYSTEM_TENANT_ID ? null : activeTenant;
+        const RetentionJob = mongoose.models.ConversationRetentionJob as
+          | Model<IConversationRetentionJob>
+          | undefined;
+        const [claimed, pendingJob] = await Promise.all([
+          Conversation.countDocuments({
+            conversationId,
+            user: userId,
+            retentionDeletion: { $exists: true },
+          })
+            .limit(1)
+            .session(deps?.saveSession ?? null),
+          RetentionJob?.exists({
+            userId,
+            tenantId,
+            conversationIds: conversationId,
+          }).session(deps?.saveSession ?? null) ?? null,
+        ]);
+        if (claimed > 0 || pendingJob) {
+          throw new Error('Conversation is pending retention deletion.');
+        }
+      };
 
       let conversationResult: ConversationUpdateResult;
       if (update.isArchived === true) {
@@ -2762,6 +2836,7 @@ export function createConversationMethods(
           conversationResult = await runArchiveWrites();
         }
         if (!conversationResult.value && canUpsert) {
+          await throwIfRetentionClaimed();
           conversationResult = await runUpdate(baseFilter, buildOperation(stamped), true);
         }
         if (!conversationResult.value) {
@@ -2780,12 +2855,21 @@ export function createConversationMethods(
         conversationResult = await runUpdate(
           baseFilter,
           buildOperation(updatesArchiveState ? { ...update, archivedAt: null } : update),
-          canUpsert,
+          false,
         );
+        if (!conversationResult.value && canUpsert) {
+          await throwIfRetentionClaimed();
+          conversationResult = await runUpdate(
+            baseFilter,
+            buildOperation(updatesArchiveState ? { ...update, archivedAt: null } : update),
+            true,
+          );
+        }
       }
       const conversation = conversationResult.value;
 
       if (!conversation) {
+        await throwIfRetentionClaimed();
         logger.debug('[saveConvo] Conversation not found, skipping update');
         return null;
       }
@@ -4083,12 +4167,27 @@ export function createConversationMethods(
       /** Idempotent destructive-recovery mode. An empty selection is success, while
        * query, cascade, reconciliation, and deletion failures still propagate. */
       allowEmpty?: boolean;
+      /** Restricts every deletion wave to rows atomically claimed by this retention intent. */
+      retentionIntentId?: string;
     },
   ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       const { deleteMessages, getMessages } = getMessageMethods();
-      const userFilter = { ...filter, user };
+      const retentionFilter = options?.retentionIntentId
+        ? { 'retentionDeletion.intentId': options.retentionIntentId }
+        : {};
+      if (
+        options?.retentionIntentId &&
+        typeof filter.tenantId !== 'string' &&
+        filter.tenantId !== null
+      ) {
+        throw new Error('Retention deletion requires an exact tenant scope.');
+      }
+      const retentionTenantFilter = options?.retentionIntentId
+        ? { tenantId: filter.tenantId as string | null }
+        : {};
+      const userFilter = { ...filter, ...retentionFilter, user };
       type DeletionConversation = Pick<
         IConversation,
         'conversationId' | 'tenantId' | 'chatProjectId' | 'tags'
@@ -4255,7 +4354,12 @@ export function createConversationMethods(
         );
         // Like subagent content, response erasure is an irreversible part of deletion intent.
         await eraseResponses(wave);
-        const result = await Conversation.deleteMany({ user, conversationId: { $in: waveIds } });
+        const result = await Conversation.deleteMany({
+          user,
+          conversationId: { $in: waveIds },
+          ...retentionTenantFilter,
+          ...retentionFilter,
+        });
         if (result.deletedCount > 0) {
           /** Result erasure is irreversible. Keep receipts intact when a
            * pre-delete hook or the conversation delete itself fails, so a
@@ -4276,7 +4380,9 @@ export function createConversationMethods(
         pending = await retryCascadeOperation(() =>
           Conversation.find({
             user,
+            ...retentionTenantFilter,
             'subagentThread.parentConversationId': { $in: waveIds },
+            ...retentionFilter,
           })
             .select('conversationId tenantId chatProjectId tags')
             .lean<DeletionConversation[]>(),
@@ -4322,6 +4428,7 @@ export function createConversationMethods(
         deleteMessagesResult = await deleteMessages({
           conversationId: { $in: conversationIds },
           user,
+          ...retentionTenantFilter,
         });
       } catch (error) {
         logger.error('[deleteConvos] Conversations deleted but message cleanup failed', error);
@@ -4331,6 +4438,7 @@ export function createConversationMethods(
         await mongoose.models.ToolApprovalGrant?.deleteMany({
           user,
           conversationId: { $in: conversationIds },
+          ...retentionTenantFilter,
         });
       } catch {
         logger.warn('[deleteConvos] Remembered approval cleanup failed.');

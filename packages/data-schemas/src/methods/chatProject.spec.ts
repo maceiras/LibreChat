@@ -843,6 +843,20 @@ describe('persistent Project context', () => {
     expect((await methods.getChatProject(owner, id))?.file_ids).toEqual([]);
   });
 
+  it('attaches nothing when storage deletion has claimed the file', async () => {
+    const project = await methods.createChatProject(owner, { name: 'Claimed' });
+    await createReference('claimed');
+    await File.updateOne(
+      { file_id: 'claimed' },
+      { $set: { 'storageOperations.deletionPending': true } },
+    );
+
+    await expect(
+      methods.addChatProjectFile(owner, project._id!.toString(), 'claimed'),
+    ).rejects.toThrow('Project file unavailable');
+    expect((await methods.getChatProject(owner, project._id!.toString()))?.file_ids).toEqual([]);
+  });
+
   it('accepts a retained search destination without claiming its vectors exist', async () => {
     const project = await methods.createChatProject(owner, { name: 'Repairable' });
     await createReference('repairable', {

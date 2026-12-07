@@ -31,7 +31,10 @@ const file = {
   metadata: { codeEnvRef: { file_id: 'code-copy' } },
 };
 
-function setup(source: string = FileSources.local) {
+function setup(
+  source: string = FileSources.local,
+  beforeDelete?: (stored: typeof file) => Promise<void>,
+) {
   const primary = jest
     .fn()
     .mockImplementation(
@@ -64,6 +67,7 @@ function setup(source: string = FileSources.local) {
     getDeleteFile,
     clearFileEmbeddings,
     isFileStorageClean,
+    beforeDelete,
     fileStorage,
     logger,
   });
@@ -84,6 +88,24 @@ describe('createDeleteFileWithSecondaryStorage', () => {
   beforeEach(() => {
     file.embedded = true;
     file.metadata = { codeEnvRef: { file_id: 'code-copy' } };
+  });
+
+  it('runs the final reference check after claiming deletion and before touching storage', async () => {
+    const beforeDelete = jest
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('referenced'), { status: 409 }));
+    const { primary, vectors, code, fileStorage, remove } = setup(FileSources.local, beforeDelete);
+
+    await expect(remove(req, file)).rejects.toThrow('referenced');
+
+    expect(fileStorage.acquireFileDeletion).toHaveBeenCalledTimes(1);
+    expect(beforeDelete).toHaveBeenCalledWith(file);
+    expect(vectors).not.toHaveBeenCalled();
+    expect(code).not.toHaveBeenCalled();
+    expect(primary).not.toHaveBeenCalled();
+    expect(fileStorage.releaseFileDeletion).toHaveBeenCalledWith(
+      expect.objectContaining({ retainDeletion: false }),
+    );
   });
   it.each([FileSources.local, FileSources.vectordb])(
     'retains the embedding snapshot and primary on unverified vector 404 (%s)',

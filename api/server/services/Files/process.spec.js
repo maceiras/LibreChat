@@ -2702,6 +2702,34 @@ describe('processDeleteRequest', () => {
     expect(result).toEqual({ deletedFileIds: ['expired-file'], failedFileIds: [] });
   });
 
+  it('claims metadata-only text files before the authoritative retention reference check', async () => {
+    const beforeDelete = jest
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('referenced'), { status: 409 }));
+    const req = {
+      body: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
+      user: { id: 'user-123', tenantId: 'tenant-a' },
+    };
+    const file = {
+      file_id: 'text-file',
+      source: FileSources.text,
+      user: { toString: () => 'user-123' },
+      tenantId: 'tenant-a',
+    };
+
+    const result = await processDeleteRequest({ req, files: [file], beforeDelete });
+
+    expect(db.acquireFileDeletion).toHaveBeenCalledTimes(1);
+    expect(beforeDelete).toHaveBeenCalledWith(file);
+    expect(db.releaseFileDeletion).toHaveBeenCalledWith(
+      expect.objectContaining({ retainDeletion: false }),
+    );
+    expect(getStrategyFunctions).not.toHaveBeenCalled();
+    expect(db.deleteFiles).not.toHaveBeenCalled();
+    expect(result).toEqual({ deletedFileIds: [], failedFileIds: ['text-file'] });
+  });
+
   it('removes eight stale uploads after local ENOENT and an unknown Code API user session', async () => {
     const { createCodeFileDeleter } = jest.requireActual(
       '../../../../packages/api/src/files/code/delete',

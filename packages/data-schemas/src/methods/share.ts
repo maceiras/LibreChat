@@ -966,6 +966,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
   deleteConvoSharedLink: (
     user: string,
     conversationId: string,
+    options?: { beforeDelete?: (resourceIds: string[]) => Promise<void>; tenantId?: string | null },
   ) => Promise<t.DeleteAllSharesResult & { deletedIds: string[] }>;
 } {
   function accessRecord(share: t.ISharedLink | null): SharedLinkAccessRecord | null {
@@ -1327,6 +1328,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
   async function deleteConvoSharedLink(
     user: string,
     conversationId: string,
+    options?: { beforeDelete?: (resourceIds: string[]) => Promise<void>; tenantId?: string | null },
   ): Promise<t.DeleteAllSharesResult & { deletedIds: string[] }> {
     if (!user || !conversationId) {
       throw new ShareServiceError('Missing required parameters', 'INVALID_PARAMS');
@@ -1334,9 +1336,18 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
 
     try {
       const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
-      const links = await SharedLink.find({ user, conversationId }).select('_id').lean();
+      const scope = {
+        user,
+        conversationId,
+        ...(options?.tenantId !== undefined && { tenantId: options.tenantId }),
+      };
+      const links = await SharedLink.find(scope).select('_id').lean();
       const ids = links.map((l) => l._id.toString());
-      const result = await SharedLink.deleteMany({ user, conversationId });
+      await options?.beforeDelete?.(ids);
+      const result = await SharedLink.deleteMany({
+        ...scope,
+        ...(options?.beforeDelete ? { _id: { $in: ids } } : {}),
+      });
       return {
         message: 'Shared links deleted successfully',
         deletedCount: result.deletedCount,

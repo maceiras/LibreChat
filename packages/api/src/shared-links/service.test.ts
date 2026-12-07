@@ -410,6 +410,25 @@ describe('deleteSharedLinkWithCleanup', () => {
 });
 
 describe('deleteConvoSharedLinksWithCleanup', () => {
+  test('keeps the targeted link for a retry when ACL cleanup fails', async () => {
+    const link = await createTestLink({ conversationId: 'c1' });
+    const other = await createTestLink({ conversationId: 'c1', tenantId: 'other' });
+    await grantCreationPermissions(link._id, userId, true);
+    const failure = jest.spyOn(AclEntry, 'deleteMany').mockRejectedValueOnce(new Error('acl down'));
+    try {
+      await expect(
+        deleteConvoSharedLinksWithCleanup(userId, 'c1', { awaitCleanup: true, tenantId: null }),
+      ).rejects.toMatchObject({ code: 'SHARE_DELETE_ERROR' });
+      expect(await SharedLink.exists({ _id: link._id })).toBeTruthy();
+    } finally {
+      failure.mockRestore();
+    }
+    await deleteConvoSharedLinksWithCleanup(userId, 'c1', { awaitCleanup: true, tenantId: null });
+    expect(await SharedLink.exists({ _id: link._id })).toBeNull();
+    expect(await AclEntry.countDocuments({ resourceId: link._id })).toBe(0);
+    expect(await SharedLink.exists({ _id: other._id })).toBeTruthy();
+  });
+
   test('deletes all links for conversation and cleans up ACLs', async () => {
     const link1 = await createTestLink({ conversationId: 'convo-a' });
     const link2 = await createTestLink({ conversationId: 'convo-a' });

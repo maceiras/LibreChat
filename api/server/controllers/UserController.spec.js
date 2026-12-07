@@ -57,6 +57,7 @@ jest.mock('~/models', () => {
     deleteUserToolFavorites: jest.fn().mockResolvedValue(0),
     cancelUserToolFavoriteDeletion: jest.fn().mockResolvedValue(undefined),
     deleteRefreshTokenBridges: jest.fn().mockResolvedValue(undefined),
+    deleteConversationRetentionJobsForUser: jest.fn().mockResolvedValue(0),
     deleteAllAgentQueuedTurnsForUser: jest.fn().mockResolvedValue(0),
     findUserErasableMCPServers: jest.fn().mockResolvedValue([]),
     deleteMCPServersWithAcl: jest.fn().mockResolvedValue(0),

@@ -57,6 +57,7 @@ import { createRoleMethods, RoleConflictError, RoleDeletionError } from './role'
 import { createKeyMethods, type KeyMethods } from './key';
 import { createFileStorageMethods } from './fileStorage';
 import { createFileMethods } from './file';
+import { createFileReferenceMethods, type FileReferenceMethods } from './fileReference';
 export { createFileStorageMethods } from './fileStorage';
 /* Memories */
 import { createMemoryMethods, type MemoryMethods } from './memory';
@@ -153,6 +154,14 @@ import {
   type ConversationMethods,
   type ParentSubagentThreadRecord,
 } from './conversation';
+import {
+  createConversationRetentionMethods,
+  type ConversationRetentionJob,
+  type ConversationRetentionMethods,
+  type InactiveConversationCandidate,
+  type InactiveConversationCursor,
+  type InactiveConversationLineage,
+} from './conversationRetention';
 import { createChatProjectMethods, type ChatProjectMethods } from './chatProject';
 export type {
   AssignConversationToProjectResult,
@@ -324,6 +333,7 @@ export type AllMethods = PermissionPrincipalStorage &
   RoleMethods &
   KeyMethods &
   FileMethods &
+  FileReferenceMethods &
   FileStorageMethods &
   MemoryMethods &
   ToolFavoriteMethods &
@@ -350,6 +360,7 @@ export type AllMethods = PermissionPrincipalStorage &
   SearchMethods &
   MessageMethods &
   ConversationMethods &
+  ConversationRetentionMethods &
   ChatProjectMethods &
   TxMethods &
   TransactionMethods &
@@ -576,6 +587,7 @@ export function createMethods(
     ...roleMethods,
     ...createKeyMethods(mongoose),
     ...createFileMethods(mongoose),
+    ...createFileReferenceMethods(mongoose),
     ...createFileStorageMethods(mongoose),
     ...createMemoryMethods(mongoose),
     ...(deps.toolFavorites ?? createToolFavoriteMethods(mongoose)),
@@ -607,6 +619,7 @@ export function createMethods(
     ...createSearchMethods(mongoose),
     ...messageMethods,
     ...conversationMethods,
+    ...createConversationRetentionMethods(mongoose),
     ...createChatProjectMethods(mongoose),
     /* Tier 3 */
     ...txMethods,
@@ -651,6 +664,7 @@ export type {
   KeyMethods,
   MemoryMethods,
   FileMethods,
+  FileReferenceMethods,
   FileStorageMethods,
   FileOwnerScope,
   AvailableProjectFileRecord,
@@ -692,6 +706,11 @@ export type {
   ConversationTraceRefs,
   SampledTraceMessage,
   ConversationMethods,
+  ConversationRetentionMethods,
+  ConversationRetentionJob,
+  InactiveConversationCandidate,
+  InactiveConversationCursor,
+  InactiveConversationLineage,
   AgentEventActorReconciliationStorageMetrics,
   ChatProjectMethods,
   TxMethods,
