@@ -16,6 +16,7 @@ import type {
 } from '~/types';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { resolveModelTransportTimeouts } from '~/agents/config';
+import { withProviderBilling } from '~/agents/providerBilling';
 import { extractDefaultParams } from '~/endpoints/openai/llm';
 import { isUserProvided, checkUserKeyExpiry } from '~/utils';
 import { withSupportedEffort } from '~/endpoints/reasoning';
@@ -329,6 +330,11 @@ export async function initializeCustom(
     endpointTokenConfig = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
   }
 
+  endpointTokenConfig = withProviderBilling(
+    endpointTokenConfig,
+    endpointConfig.billing,
+    userProvidesURL,
+  );
   const customOptions = buildCustomOptions(
     endpointConfig,
     appConfig,

@@ -11,6 +11,7 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import type { PricingFns } from '../transactions';
 import { aggregateCollectedUsage, computeUsageCostUSD } from '../usage';
+import { getProviderCostUSD } from '../providerBilling';
 
 export interface AccountingQuote {
   /** Unsigned, non-exponential USD decimal. */
@@ -378,6 +379,10 @@ export function createApplicationBillingQuote(options: {
       return undefined;
     }
     const endpointTokenConfig = options.resolveEndpointTokenConfig?.(usage);
+    const providerCost = getProviderCostUSD(usage, endpointTokenConfig);
+    if (providerCost != null) {
+      return { amount: providerCost.toFixed(12), basis: 'application_billing' };
+    }
     const configured = endpointTokenConfig?.[usage.model];
     const valueKey = options.getValueKey(usage.model);
     const rates = configured ?? (valueKey ? tokenValues[valueKey] : undefined);

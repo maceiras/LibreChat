@@ -185,6 +185,7 @@ class ModelEndHandler {
             input_tokens: taggedUsage.input_tokens,
             output_tokens: taggedUsage.output_tokens,
             total_tokens: taggedUsage.total_tokens,
+            providerCostUSD: taggedUsage.providerCostUSD,
             input_token_details:
               cache_creation != null || cache_read != null
                 ? {
@@ -408,7 +409,7 @@ function getDefaultHandlers({
    * of re-deriving from base rates.
    * @param {Record<string, unknown>} data
    */
-  const emitTokenUsage = ({ agentId, ...data }) => {
+  const emitTokenUsage = ({ agentId, providerCostUSD, ...data }) => {
     let payload = data;
     if (usageCost?.enabled === true && usageCost.pricing) {
       try {
@@ -420,7 +421,11 @@ function getDefaultHandlers({
           : usageCost.endpointTokenConfig;
         payload = {
           ...data,
-          cost: computeUsageCostUSD(data, usageCost.pricing, endpointTokenConfig),
+          cost: computeUsageCostUSD(
+            { ...data, providerCostUSD },
+            usageCost.pricing,
+            endpointTokenConfig,
+          ),
         };
       } catch (err) {
         logger.warn('[getDefaultHandlers] Failed to compute usage cost', err);

@@ -58,6 +58,13 @@ export interface BalanceReservationRequest {
   reservationId: string;
   /** Credits the request is admitted against */
   amount: number;
+  /**
+   * Admit against the smaller of `amount` and the currently available balance.
+   * Used when the provider reports its authoritative cost only after completion:
+   * any positive balance may start the request while the reservation still fences
+   * concurrent admissions atomically.
+   */
+  capToAvailableBalance?: boolean;
   /** An unreleased reservation stops counting against the balance at this instant */
   expiresAt: Date;
   /** Creates the balance record with these fields when the user has none */
@@ -89,4 +96,6 @@ export interface BalanceReservationResult {
   reserved: boolean;
   /** Credits not held by other in-flight requests, after any auto-refill */
   balance: number;
+  /** Whole credits actually held when `capToAvailableBalance` was requested. */
+  amount?: number;
 }

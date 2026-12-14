@@ -2592,6 +2592,14 @@ export const endpointSchema = baseEndpointSchema.merge(
     }),
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
+    /** Trust the configured server's per-call metadata.cost_usd, with native rates as fallback. */
+    billing: z
+      .object({
+        source: z.literal('provider'),
+        requirePositiveBalance: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     /**
      * Forces the endpoint to use a provider's native client / request format
      * instead of the default OpenAI-compatible client. Currently supports

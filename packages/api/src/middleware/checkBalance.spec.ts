@@ -11,6 +11,7 @@ import type { Response } from 'express';
 import type { BalanceReservation, CheckBalanceDeps } from './checkBalance';
 import type { ServerRequest } from '~/types/http';
 import { checkBalance, createBalanceReservations, withBalanceReservations } from './checkBalance';
+import { withProviderBilling } from '~/agents/providerBilling';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -41,6 +42,11 @@ describe('checkBalance', () => {
     endpoint: 'openAI',
     model: 'gpt-4',
   };
+  const providerBilling = withProviderBilling(
+    undefined,
+    { source: 'provider', requirePositiveBalance: true },
+    false,
+  );
 
   const reserveRequest = (deps: CheckBalanceDeps) =>
     (deps.reserveBalance as jest.Mock).mock.calls[0][0];
@@ -69,6 +75,90 @@ describe('checkBalance', () => {
       reservationId,
       amount: 200,
     });
+  });
+
+  it('caps a provider-priced reservation to the positive balance returned by the store', async () => {
+    const deps = createMockDeps({
+      reserveBalance: jest.fn().mockResolvedValue({ reserved: true, balance: 25, amount: 25 }),
+      getMultiplier: jest.fn().mockReturnValue(2),
+    });
+
+    const reservation = await checkBalance(
+      {
+        req,
+        res,
+        txData: { ...baseTxData, endpointTokenConfig: providerBilling },
+      },
+      deps,
+    );
+
+    expect(deps.reserveBalance).toHaveBeenCalledWith({
+      user: 'user-1',
+      amount: 200,
+      capToAvailableBalance: true,
+      reservationId: expect.any(String),
+      expiresAt: expect.any(Date),
+      initialBalance: undefined,
+    });
+    const { reservationId } = reserveRequest(deps);
+    await reservation.release();
+    expect(deps.releaseBalanceReservation).toHaveBeenCalledWith({
+      user: 'user-1',
+      reservationId,
+      amount: 25,
+    });
+  });
+
+  it('keeps ordinary estimated-cost admission when positive-balance mode is omitted', async () => {
+    const deps = createMockDeps({ getMultiplier: jest.fn().mockReturnValue(2) });
+    const providerRates = withProviderBilling(undefined, { source: 'provider' }, false);
+
+    const reservation = await checkBalance(
+      {
+        req,
+        res,
+        txData: { ...baseTxData, endpointTokenConfig: providerRates },
+      },
+      deps,
+    );
+
+    expect(deps.reserveBalance).toHaveBeenCalledWith(expect.objectContaining({ amount: 200 }));
+    expect(deps.reserveBalance).not.toHaveBeenCalledWith(
+      expect.objectContaining({ capToAvailableBalance: true }),
+    );
+    await reservation.release();
+  });
+
+  it('requires a positive balance for a zero-token provider-priced request', async () => {
+    const deps = createMockDeps({
+      reserveBalance: jest.fn().mockResolvedValue({ reserved: false, balance: 0 }),
+    });
+
+    await expect(
+      checkBalance(
+        {
+          req,
+          res,
+          txData: {
+            ...baseTxData,
+            amount: 0,
+            endpointTokenConfig: providerBilling,
+          },
+        },
+        deps,
+      ),
+    ).rejects.toThrow();
+
+    expect(deps.reserveBalance).toHaveBeenCalledWith(
+      expect.objectContaining({ amount: 1, capToAvailableBalance: true }),
+    );
+    expect(deps.logViolation).toHaveBeenCalledWith(
+      req,
+      res,
+      ViolationTypes.TOKEN_BALANCE,
+      expect.objectContaining({ balance: 0, tokenCost: 1 }),
+      0,
+    );
   });
 
   it('logs instead of throwing when a release fails', async () => {
@@ -521,6 +611,65 @@ describe('checkBalance', () => {
 
       await Promise.all(admitted.map((reservation) => reservation.release()));
       expect(admittedOf(await admitConcurrently(user, 3, deps))).toHaveLength(2);
+    });
+
+    it('caps concurrent provider-priced admissions to all remaining positive credits', async () => {
+      const user = new mongoose.Types.ObjectId().toString();
+      await Balance.create({ user, tokenCredits: 500 });
+      const deps = realDeps();
+      const outcomes = await Promise.allSettled(
+        Array.from({ length: 20 }, () =>
+          checkBalance(
+            {
+              req,
+              res,
+              txData: {
+                ...baseTxData,
+                user,
+                amount: 400,
+                endpointTokenConfig: providerBilling,
+              },
+            },
+            deps,
+          ),
+        ),
+      );
+
+      const admitted = admittedOf(outcomes);
+      expect(admitted).toHaveLength(2);
+      expect(deps.logViolation).toHaveBeenCalledTimes(18);
+      expect(
+        (await Balance.findOne({ user }).select('+reservedCredits').lean())?.reservedCredits,
+      ).toBe(500);
+
+      await Promise.all(admitted.map((reservation) => reservation.release()));
+    });
+
+    it('admits one provider-priced request against a fractional positive balance', async () => {
+      const user = new mongoose.Types.ObjectId().toString();
+      await Balance.create({ user, tokenCredits: 0.25 });
+      const deps = realDeps();
+      const outcomes = await Promise.allSettled(
+        Array.from({ length: 10 }, () =>
+          checkBalance(
+            {
+              req,
+              res,
+              txData: {
+                ...baseTxData,
+                user,
+                endpointTokenConfig: providerBilling,
+              },
+            },
+            deps,
+          ),
+        ),
+      );
+
+      const admitted = admittedOf(outcomes);
+      expect(admitted).toHaveLength(1);
+      expect(deps.logViolation).toHaveBeenCalledTimes(9);
+      await admitted[0].release();
     });
 
     it('admits every request of a funded concurrent burst', async () => {

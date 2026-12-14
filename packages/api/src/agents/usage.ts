@@ -24,6 +24,12 @@ import type {
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import {
+  getProviderBilling,
+  getProviderCostUSD,
+  parseProviderCostUSD,
+  prepareProviderSpend,
+} from './providerBilling';
+import {
   prepareStructuredTokenSpend,
   bulkWriteTransactions,
   prepareTokenSpend,
@@ -82,7 +88,7 @@ interface ModelEndOutput {
   response_metadata?: {
     usage?: RawProviderUsage | null;
     /** Bedrock's streamed `metadata` event */
-    metadata?: { usage?: RawProviderUsage | null } | null;
+    metadata?: { usage?: RawProviderUsage | null; cost_usd?: unknown } | null;
   } | null;
 }
 
@@ -112,11 +118,15 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
  * are subsets of aggregate writes, not additional tokens.
  */
 export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata | undefined {
-  const usage = output?.usage_metadata;
+  let usage = output?.usage_metadata;
   if (!usage) {
     return undefined;
   }
   const metadata = output?.response_metadata;
+  const providerCostUSD = parseProviderCostUSD(metadata?.metadata?.cost_usd);
+  if (providerCostUSD != null) {
+    usage = { ...usage, providerCostUSD };
+  }
   const oneHour =
     getOneHourCacheWrites(metadata?.usage) || getOneHourCacheWrites(metadata?.metadata?.usage);
   const twelveHour = Number(
@@ -316,6 +326,10 @@ export function computeUsageCostUSD(
   pricing: PricingFns,
   endpointTokenConfig?: EndpointTokenConfig,
 ): number {
+  const providerCost = getProviderCostUSD(usage, endpointTokenConfig);
+  if (providerCost != null) {
+    return providerCost;
+  }
   const { inputOnly, cacheCreation, cacheCreation1h, cacheCreation12h, cacheRead, completion } =
     splitUsage(usage);
   /** user/context/conversationId only populate the transaction doc, which is
@@ -801,16 +815,18 @@ const NON_PRIMARY_USAGE_TYPES: ReadonlySet<string> = new Set([
  * Whether any primary (response) call in the collected usage reported consumption. The stream
  * aggregate {@link recordCollectedUsage} returns takes its input from the first primary entry
  * only, so a later cancelled call that reported input alone is billed yet invisible there.
+ * Even with zero tokens a trusted price settles the call, including a free one.
  */
 export function hasRecordedPrimaryUsage(
   collectedUsage: ReadonlyArray<UsageMetadata | null | undefined> | null | undefined,
+  endpointTokenConfig?: EndpointTokenConfig,
 ): boolean {
   return (
     collectedUsage?.some(
       (usage) =>
         usage != null &&
         !NON_PRIMARY_USAGE_TYPES.has(usage.usage_type ?? '') &&
-        hasRecordedProviderUsage(usage),
+        (hasRecordedProviderUsage(usage) || getProviderCostUSD(usage, endpointTokenConfig) != null),
     ) === true
   );
 }
@@ -868,13 +884,16 @@ export async function recordFallbackTokenUsage(
   }: FallbackTokenUsageParams,
 ): Promise<void> {
   if (
-    hasRecordedPrimaryUsage(collectedUsage) ||
+    hasRecordedPrimaryUsage(collectedUsage, txMetadata.endpointTokenConfig) ||
     hasRecordedProviderUsage(usage) ||
     contentParts?.some((part) => part?.type === ContentTypes.ERROR)
   ) {
     return;
   }
   try {
+    if (getProviderBilling(txMetadata.endpointTokenConfig)) {
+      logger.warn('[agents/usage] Missing provider usage, estimating tokens from text');
+    }
     await deps.spendTokens(
       { ...txMetadata, context },
       {
@@ -1005,8 +1024,9 @@ export async function recordCollectedUsage(
         continue;
       }
 
+      const split = splitUsage(usage);
       const { inputOnly, cacheCreation, cacheCreation1h, cacheCreation12h, cacheRead, completion } =
-        splitUsage(usage);
+        split;
 
       if (options?.excludeFromOutputTotal !== true) {
         total_output_tokens += completion;
@@ -1029,6 +1049,18 @@ export async function recordCollectedUsage(
       };
 
       if (useBulk) {
+        const providerCost = getProviderCostUSD(usage, txMetadata.endpointTokenConfig);
+        if (providerCost != null) {
+          docs.push(...prepareProviderSpend(txMetadata, providerCost, split));
+          continue;
+        }
+        // Summaries may use a separate client that shares the primary agent's ID.
+        if (
+          usage.usage_type !== 'summarization' &&
+          getProviderBilling(txMetadata.endpointTokenConfig)
+        ) {
+          logger.warn('[agents/usage] Missing or invalid provider cost, using token rates');
+        }
         const entries =
           cacheCreation > 0 || cacheRead > 0
             ? prepareStructuredTokenSpend(

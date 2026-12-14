@@ -7,6 +7,13 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-14
 
+- Allow trusted custom endpoints to opt into provider billing. Use the
+  Responses `metadata.cost_usd` value for the usage display, stored cost
+  and one credits transaction per call. Preserve measured tokens and use
+  standard pricing if the price is missing or invalid.
+- Add optional positive-balance admission. Reserve up to the uncommitted
+  balance and keep the existing zero floor at settlement. Tests cover
+  concurrent reservations, fractional credits, streaming and subagent usage.
 - Expose `prepare_workspace` in managed OpenAI chats. Text replies and skill
   instructions leave recent containers untouched. Load requested originals
   by ID, label older copies and share concurrent skill bundle preparation.

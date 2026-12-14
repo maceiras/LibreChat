@@ -1154,6 +1154,61 @@ describe('Balance Reservations', () => {
     expect(stored?.reservedCredits).toBe(400);
   });
 
+  test('caps a provider-priced reservation to the available balance', async () => {
+    const user = new mongoose.Types.ObjectId();
+    await Balance.create({ user, tokenCredits: 50 });
+
+    await expect(
+      reserveBalance({
+        user: user.toString(),
+        amount: 400,
+        capToAvailableBalance: true,
+        reservationId: newId(),
+        expiresAt: inFuture(),
+      }),
+    ).resolves.toEqual({ reserved: true, balance: 50, amount: 50 });
+
+    const stored = await readState(user);
+    expect(stored?.tokenCredits).toBe(50);
+    expect(stored?.reservedCredits).toBe(50);
+  });
+
+  test('admits a fractional positive balance once and fences concurrent admissions', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const reservationId = newId();
+    await Balance.create({ user, tokenCredits: 0.25 });
+
+    await expect(
+      reserveBalance({
+        user: user.toString(),
+        amount: 400,
+        capToAvailableBalance: true,
+        reservationId,
+        expiresAt: inFuture(),
+      }),
+    ).resolves.toEqual({ reserved: true, balance: 0.25, amount: 1 });
+    await expect(
+      reserveBalance({
+        user: user.toString(),
+        amount: 400,
+        capToAvailableBalance: true,
+        reservationId: newId(),
+        expiresAt: inFuture(),
+      }),
+    ).resolves.toEqual({ reserved: false, balance: -0.75 });
+
+    await releaseBalanceReservation({ user: user.toString(), reservationId, amount: 1 });
+    await expect(
+      reserveBalance({
+        user: user.toString(),
+        amount: 400,
+        capToAvailableBalance: true,
+        reservationId: newId(),
+        expiresAt: inFuture(),
+      }),
+    ).resolves.toMatchObject({ reserved: true, balance: 0.25, amount: 1 });
+  });
+
   test('never overwrites a record another writer created while initializing', async () => {
     const user = new mongoose.Types.ObjectId();
     const realFindOneAndUpdate = Balance.findOneAndUpdate.bind(Balance);
@@ -1781,6 +1836,25 @@ describe('Balance Reservations', () => {
       const stored = await readState(user);
       expect(stored?.tokenCredits).toBe(100);
       expect(stored?.reservations).toBeUndefined();
+    });
+
+    test('refills before capping a provider-priced reservation to the available balance', async () => {
+      const user = new mongoose.Types.ObjectId();
+      await Balance.create({ user, ...refillable, tokenCredits: 5, refillAmount: 100 });
+
+      await expect(
+        reserveBalance({
+          user: user.toString(),
+          amount: 500,
+          capToAvailableBalance: true,
+          reservationId: newId(),
+          expiresAt: inFuture(),
+        }),
+      ).resolves.toEqual({ reserved: true, balance: 105, amount: 105 });
+      const stored = await readState(user);
+      expect(stored?.tokenCredits).toBe(105);
+      expect(stored?.reservedCredits).toBe(105);
+      expect(await Transaction.countDocuments({ user, context: 'autoRefill' })).toBe(1);
     });
 
     test.each([

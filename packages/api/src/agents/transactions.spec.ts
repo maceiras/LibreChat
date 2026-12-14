@@ -12,6 +12,7 @@ import {
   bulkWriteTransactions,
   prepareTokenSpend,
 } from './transactions';
+import { prepareProviderSpend } from './providerBilling';
 
 jest.mock('@librechat/data-schemas', () => {
   const actual = jest.requireActual('@librechat/data-schemas');
@@ -258,6 +259,30 @@ describe('prepareStructuredTokenSpend', () => {
 });
 
 describe('bulkWriteTransactions (real DB)', () => {
+  it('stores a single provider charge and the measured usage while flooring the balance at zero', async () => {
+    await Balance.create({ user: testUserId, tokenCredits: 1 });
+    const docs = prepareProviderSpend({ ...baseTxData, model: 'auto' }, 0.00000125, {
+      inputOnly: 40,
+      cacheCreation: 10,
+      cacheRead: 15,
+      completion: 5,
+    });
+    await bulkWriteTransactions(
+      { user: testUserId, docs },
+      { insertMany: dbMethods.bulkInsertTransactions, updateBalance: dbMethods.updateBalance },
+    );
+    expect(await Balance.findOne({ user: testUserId }).lean()).toMatchObject({ tokenCredits: 0 });
+    const saved = await Transaction.find({ user: testUserId }).lean();
+    expect(saved).toHaveLength(3);
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tokenType: 'prompt', rawAmount: -65, tokenValue: 0 }),
+        expect.objectContaining({ tokenType: 'completion', rawAmount: -5, tokenValue: 0 }),
+        expect.objectContaining({ tokenType: 'credits', valueKey: 'cost_usd', tokenValue: -1.25 }),
+      ]),
+    );
+  });
+
   it('initializes a missing balance with the effective allowance before the bulk debit', async () => {
     const balance = {
       enabled: true,

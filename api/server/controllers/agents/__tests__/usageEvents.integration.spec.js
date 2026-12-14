@@ -12,6 +12,7 @@ const {
 const {
   GenerationJobManager,
   aggregateEmittedUsage,
+  withProviderBilling,
   resolveAgentTokenConfig,
   buildPersistedContextUsage,
 } = require('@librechat/api');
@@ -308,6 +309,44 @@ describe('usage events through the real agents pipeline', () => {
     const usage = aggregateEmittedUsage(usageEmitSink);
     expect(usage.cost).toBeGreaterThan(0);
     expect(usage.cost).toBeCloseTo(usageEmitSink.reduce((sum, e) => sum + e.cost, 0));
+  });
+
+  test('a provider quote reaches both the live cost and history, without exposing internal fields', async () => {
+    const res = createMockRes();
+    const usageEmitSink = [];
+    const collectedUsage = [];
+    const handlers = getDefaultHandlers({
+      res,
+      aggregateContent: createContentAggregator().aggregateContent,
+      toolEndCallback: () => {},
+      collectedUsage,
+      usageEmitSink,
+      usageCost: {
+        enabled: true,
+        pricing: { getMultiplier: () => 6, getCacheMultiplier: () => null },
+        endpointTokenConfig: withProviderBilling(undefined, { source: 'provider' }, false),
+      },
+    });
+    await handlers[GraphEvents.CHAT_MODEL_END].handle(
+      GraphEvents.CHAT_MODEL_END,
+      {
+        output: {
+          usage_metadata: { input_tokens: 12, output_tokens: 8, total_tokens: 20 },
+          response_metadata: { metadata: { cost_usd: '0.00175' } },
+        },
+      },
+      { ls_model_name: 'auto', run_id: 'run' },
+      { getAgentContext: () => ({ agentId: 'primary', provider: 'openAI' }) },
+    );
+    expect(collectedUsage[0].providerCostUSD).toBe(0.00175);
+    const payload = res.events.find((e) => e.event === 'on_token_usage').data;
+    expect(payload.cost).toBe(0.00175);
+    expect(payload).not.toHaveProperty('providerCostUSD');
+    expect(aggregateEmittedUsage(usageEmitSink)).toMatchObject({
+      input: 12,
+      output: 8,
+      cost: 0.00175,
+    });
   });
 
   test('emit path prices each call by its producing agent and strips the agentId tag', () => {

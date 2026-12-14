@@ -1262,6 +1262,13 @@ endpoints:
   #     #     deploymentName: claude-3-5-haiku@20241022  # Override for this model
 
   custom:
+    # Optional on a trusted Responses gateway that sets its own metadata.cost_usd
+    # and strips any caller-supplied cost. Put this block inside the endpoint.
+    # An absent or malformed quote falls back to the usual token rates.
+    # billing:
+    #   source: provider
+    #   requirePositiveBalance: true  # Reserve up to the remaining credits before sending.
+
     # xAI: Grok 4.7 uses the existing OpenAI-compatible chat and agent paths.
     # https://docs.x.ai/developers/grok-4-7
     # Set XAI_API_KEY in your environment. No separate SpaceXAI provider is needed.

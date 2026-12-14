@@ -14,7 +14,9 @@ import type {
   BalanceConfig,
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { EndpointTokenConfig } from '~/types';
 import type { ServerRequest } from '~/types/http';
+import { getProviderBilling } from '~/agents/providerBilling';
 import { buildBalanceUpdateFields } from './balance';
 
 interface TxData {
@@ -24,7 +26,7 @@ interface TxData {
   valueKey?: string;
   tokenType?: string;
   amount: number;
-  endpointTokenConfig?: unknown;
+  endpointTokenConfig?: EndpointTokenConfig;
   generations?: unknown[];
 }
 
@@ -209,6 +211,11 @@ export async function checkBalance(
     endpointTokenConfig,
   });
   const tokenCost = amount * multiplier;
+  const capToAvailableBalance =
+    getProviderBilling(endpointTokenConfig)?.requirePositiveBalance === true;
+  /** A zero-token request still needs a positive-balance admission when the
+   *  provider reports the authoritative price only after completion. */
+  const reservationCost = capToAvailableBalance ? Math.max(tokenCost, 1) : tokenCost;
   const reservationId = randomUUID();
   const ttlMs = getReservationTtlMs(deps.balanceConfig);
 
@@ -221,6 +228,8 @@ export async function checkBalance(
     amount,
     multiplier,
     tokenCost,
+    reservationCost,
+    capToAvailableBalance,
     endpointTokenConfig: !!endpointTokenConfig,
   });
 
@@ -245,14 +254,24 @@ export async function checkBalance(
   const result = await deps.reserveBalance({
     user,
     reservationId,
-    amount: tokenCost,
+    amount: reservationCost,
+    ...(capToAvailableBalance && { capToAvailableBalance: true }),
     expiresAt,
     initialBalance: buildInitialBalance(user, deps.balanceConfig),
     ...(refillPolicy != null ? { refillPolicy } : {}),
   });
 
   if (result?.reserved) {
-    return holdReservation({ user, reservationId, amount: tokenCost, ttlMs, expiresAt }, deps);
+    return holdReservation(
+      {
+        user,
+        reservationId,
+        amount: result.amount ?? reservationCost,
+        ttlMs,
+        expiresAt,
+      },
+      deps,
+    );
   }
 
   if (!result) {
@@ -263,7 +282,7 @@ export async function checkBalance(
   const errorMessage: Record<string, unknown> = {
     type,
     balance: Math.max(0, result?.balance ?? 0),
-    tokenCost,
+    tokenCost: reservationCost,
     promptTokens: txData.amount,
   };
 

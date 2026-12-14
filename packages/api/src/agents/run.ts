@@ -135,6 +135,7 @@ import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { createScheduledMCPRunPolicy } from '~/schedules/authorization/run';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
+import { createProviderSubagentBilling } from './providerSubagentBilling';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
@@ -1726,7 +1727,10 @@ type CallbackClientOptions = {
   fallbacks?: FallbackConfig[];
 };
 
-type RunModelCallback = ModelBoundChatModelCallback | ModelErrorTrackerCallback;
+type RunModelCallback =
+  | ModelBoundChatModelCallback
+  | ModelErrorTrackerCallback
+  | ReturnType<typeof createProviderSubagentBilling>['modelCallback'];
 
 /**
  * Installs run-stable callbacks on the model client itself. Subagent child
@@ -2330,13 +2334,13 @@ export async function createRun({
   summarizeOnly = false,
   compactionSemanticIndex,
   initialSummary,
-  modelCallbacks,
+  modelCallbacks: initialModelCallbacks,
   clientToolNames,
   calibrationRatio,
   fadingTier,
   fadingTiers,
   appConfig,
-  subagentUsageSink,
+  subagentUsageSink: initialSubagentUsageSink,
   subagentTasks,
   runFiles,
   steering,
@@ -2515,6 +2519,18 @@ export async function createRun({
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
 >): Promise<Run<IState>> {
   const resolvedRunId = runId ?? randomUUID();
+  const providerSubagentBilling =
+    initialSubagentUsageSink &&
+    appConfig?.endpoints?.custom?.some((endpoint) => endpoint.billing?.source === 'provider')
+      ? createProviderSubagentBilling()
+      : undefined;
+  const modelCallbacks = providerSubagentBilling
+    ? [...(initialModelCallbacks ?? []), providerSubagentBilling.modelCallback]
+    : initialModelCallbacks;
+  const subagentUsageSink =
+    providerSubagentBilling && initialSubagentUsageSink
+      ? providerSubagentBilling.wrapSink(initialSubagentUsageSink)
+      : initialSubagentUsageSink;
   const registration = resolveSdkAgentBinding(
     agents,
     appConfig?.endpoints?.agents,

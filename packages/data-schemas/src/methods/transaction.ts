@@ -535,6 +535,7 @@ export function createTransactionMethods(
     user,
     reservationId,
     amount,
+    capToAvailableBalance = false,
     expiresAt,
     initialBalance,
     refillPolicy,
@@ -594,12 +595,13 @@ export function createTransactionMethods(
         continue;
       }
 
-      const reserved = balance >= amount;
-      if (!reserved || !(amount > 0)) {
+      const reservationAmount = capToAvailableBalance ? Math.min(amount, balance) : amount;
+      const reserved = balance >= reservationAmount && (!capToAvailableBalance || balance > 0);
+      if (!reserved || !(reservationAmount > 0)) {
         return { reserved, balance };
       }
 
-      const held = Math.ceil(amount);
+      const held = Math.ceil(reservationAmount);
       let result: Awaited<ReturnType<typeof Balance.updateOne>>;
       try {
         result = await Balance.updateOne(
@@ -607,7 +609,7 @@ export function createTransactionMethods(
             _id: record._id,
             tokenCredits: { $gte: credits },
             $or: [
-              { reservedCredits: { $lte: credits - amount } },
+              { reservedCredits: { $lte: credits - reservationAmount } },
               { reservedCredits: { $exists: false } },
             ],
           },
@@ -630,7 +632,7 @@ export function createTransactionMethods(
         throw error;
       }
       if (result.matchedCount === 1) {
-        return { reserved, balance };
+        return capToAvailableBalance ? { reserved, balance, amount: held } : { reserved, balance };
       }
 
       if (attempt < maxReservationAttempts) {

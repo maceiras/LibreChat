@@ -866,6 +866,8 @@ export interface UsageMetadata {
   agentId?: string;
   /** Authoritative display cost attached by the host before durable child persistence. */
   cost?: number;
+  /** Per-call quote, applicable only to a server-configured provider billing endpoint. */
+  providerCostUSD?: number;
   /**
    * OpenAI-style cache token details.
    * Present for OpenAI models (GPT-4, o1, etc.)
