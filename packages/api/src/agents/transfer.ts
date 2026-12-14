@@ -7,7 +7,7 @@ import type { ReadableStream } from 'node:stream/web';
 
 export type ContainerFile = Pick<FileListResponse, 'id' | 'path' | 'bytes'>;
 
-interface ContainerTransfer {
+export interface ContainerTransfer {
   client: CustomOpenAIClient;
   containerId: string;
   signal?: AbortSignal;

@@ -2,8 +2,8 @@ import { createHmac } from 'node:crypto';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import { GraphEvents, Providers, StandardGraph, initializeModel } from '@librechat/agents';
 import type { OpenAIClientOptions } from '@librechat/agents';
+import { prepareOpenAIContainer, withOpenAIContainerTracking } from './container';
 import { resolveConfigHeaders } from '~/utils/headers';
-import { prepareOpenAIContainer } from './container';
 
 const clock = 1_800_000_000_000;
 const scope = {
@@ -118,14 +118,16 @@ function setup({
     }),
   ) => {
     const next = { handle: jest.fn() };
-    await session
-      .wrapHandler(next)
-      .handle(
-        GraphEvents.CHAT_MODEL_END,
-        { output },
-        { langgraph_node: `agent=${agent.id}` },
-        graph,
-      );
+    await withOpenAIContainerTracking(next, (agentId, provider, id) => {
+      if (agentId === session.agent.id && provider === session.agent.provider) {
+        session.record(id);
+      }
+    }).handle(
+      GraphEvents.CHAT_MODEL_END,
+      { output },
+      { langgraph_node: `agent=${agent.id}` },
+      graph,
+    );
     expect(next.handle).toHaveBeenCalledTimes(1);
   };
   const history = async () => {
@@ -153,10 +155,14 @@ describe('OpenAI container reuse', () => {
         unsupported_option: 'ignored',
       },
     });
-    const session = await prepareOpenAIContainer(s.agent, {
-      ...s.params,
-      ensureExplicit: true,
-    });
+    const session = await prepareOpenAIContainer(s.agent, s.params);
+
+    expect(session.id()).toBeUndefined();
+    expect(session.agent.tools[0]).toEqual(s.agent.tools[0]);
+    expect(session.agent.tools[0]).not.toBe(s.agent.tools[0]);
+    expect(s.fetch).not.toHaveBeenCalled();
+
+    await expect(session.ensure()).resolves.toBe('cntr_explicit');
 
     expect(session.id()).toBe('cntr_explicit');
     expect(session.client()).toBeDefined();
@@ -175,7 +181,8 @@ describe('OpenAI container reuse', () => {
 
   it('keeps the explicit create payload minimal when auto has no options', async () => {
     const s = setup();
-    await prepareOpenAIContainer(s.agent, { ...s.params, ensureExplicit: true });
+    const session = await prepareOpenAIContainer(s.agent, s.params);
+    await session.ensure();
 
     expect(JSON.parse(String(s.fetch.mock.calls[0][1]?.body))).toEqual({
       name: 'librechat-conversation-1',
@@ -190,14 +197,156 @@ describe('OpenAI container reuse', () => {
       ...s.params,
       history: await s.history(),
       messageId: 'reply-2',
-      ensureExplicit: true,
     });
+    await expect(session.ensure()).resolves.toBe('cntr_test');
 
     expect(session.id()).toBe('cntr_test');
     expect(session.client()).toBeDefined();
     expect(s.fetch).toHaveBeenCalledTimes(1);
     expect(String(s.fetch.mock.calls[0][0])).toContain('/containers/cntr_test');
     expect(s.fetch.mock.calls[0][1]?.method).toBe('GET');
+  });
+
+  it('deduplicates concurrent lazy acquisition and binds the shared descriptor', async () => {
+    const s = setup();
+    const session = await prepareOpenAIContainer(s.agent, s.params);
+    const descriptor = session.agent.tools[0];
+
+    await expect(
+      Promise.all([session.ensure(), session.ensure(), session.ensure()]),
+    ).resolves.toEqual(['cntr_explicit', 'cntr_explicit', 'cntr_explicit']);
+
+    expect(s.fetch).toHaveBeenCalledTimes(1);
+    expect(session.agent.tools[0]).toBe(descriptor);
+    expect(descriptor).toEqual({ type: 'code_interpreter', container: 'cntr_explicit' });
+    expect(s.agent.tools[0]).toEqual({ type: 'code_interpreter', container: { type: 'auto' } });
+  });
+
+  it('clears a failed lazy acquisition so a later call can retry', async () => {
+    const s = setup();
+    const session = await prepareOpenAIContainer(s.agent, s.params);
+    s.fetch.mockImplementationOnce(
+      async () =>
+        new Response(
+          JSON.stringify({ error: { message: 'Container unavailable', type: 'server_error' } }),
+          { status: 500, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+
+    await expect(session.ensure()).rejects.toMatchObject({ status: 500 });
+    expect(session.id()).toBeUndefined();
+    expect(session.agent.tools[0]).toEqual({
+      type: 'code_interpreter',
+      container: { type: 'auto' },
+    });
+
+    await expect(session.ensure()).resolves.toBe('cntr_explicit');
+    expect(s.fetch).toHaveBeenCalledTimes(2);
+    expect(session.agent.tools[0]).toEqual({
+      type: 'code_interpreter',
+      container: 'cntr_explicit',
+    });
+  });
+
+  it('does not acquire a lazy container after the run is aborted', async () => {
+    const s = setup();
+    const controller = new AbortController();
+    const session = await prepareOpenAIContainer(s.agent, {
+      ...s.params,
+      signal: controller.signal,
+    });
+    controller.abort();
+
+    await expect(session.ensure()).resolves.toBeUndefined();
+    expect(session.id()).toBeUndefined();
+    expect(s.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rebinds the request-private descriptor when the provider creates the container', async () => {
+    const s = setup();
+    const session = await prepareOpenAIContainer(s.agent, s.params);
+    const descriptor = session.agent.tools[0];
+    const order: string[] = [];
+    const output = new AIMessage({
+      content: '42',
+      additional_kwargs: { tool_outputs: [response.output[0]] },
+    });
+
+    await withOpenAIContainerTracking(
+      {
+        handle: async () => {
+          order.push(`handler:${session.id()}`);
+        },
+      },
+      (agentId, provider, id) => {
+        if (agentId === session.agent.id && provider === session.agent.provider) {
+          session.record(id);
+          order.push(`record:${session.id()}`);
+        }
+      },
+    ).handle(
+      GraphEvents.CHAT_MODEL_END,
+      { output },
+      { langgraph_node: `agent=${s.agent.id}` },
+      s.graph,
+    );
+
+    expect(session.snapshot()?.id).toBe('cntr_test');
+    expect(session.agent.tools[0]).toBe(descriptor);
+    expect(descriptor).toEqual({ type: 'code_interpreter', container: 'cntr_test' });
+    expect(s.agent.tools[0]).toEqual({ type: 'code_interpreter', container: { type: 'auto' } });
+    expect(order).toEqual(['record:cntr_test', 'handler:cntr_test']);
+    await expect(session.ensure()).resolves.toBe('cntr_test');
+    expect(s.fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not replace a host-acquired container with a late provider observation', async () => {
+    const s = setup();
+    const session = await prepareOpenAIContainer(s.agent, s.params);
+    await session.ensure();
+    const snapshot = session.snapshot();
+
+    session.record('cntr_stale');
+
+    expect(session.snapshot()).toEqual(snapshot);
+    expect(session.agent.tools[0]).toEqual({
+      type: 'code_interpreter',
+      container: 'cntr_explicit',
+    });
+  });
+
+  it('keeps an observed provider container when lazy acquisition was already in flight', async () => {
+    const s = setup();
+    const session = await prepareOpenAIContainer(s.agent, s.params);
+    let resolveCreate!: (response: Response) => void;
+    let markCreateStarted!: () => void;
+    const createStarted = new Promise<void>((resolve) => {
+      markCreateStarted = resolve;
+    });
+    s.fetch.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveCreate = resolve;
+          markCreateStarted();
+        }),
+    );
+
+    const acquisition = session.ensure();
+    await createStarted;
+    session.record('cntr_provider');
+    resolveCreate(
+      new Response(
+        JSON.stringify({ id: 'cntr_explicit', status: 'active', name: 'librechat-conversation-1' }),
+        { headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    await expect(acquisition).resolves.toBe('cntr_provider');
+    expect(session.snapshot()?.id).toBe('cntr_provider');
+    expect(session.agent.tools[0]).toEqual({
+      type: 'code_interpreter',
+      container: 'cntr_provider',
+    });
   });
 
   it.each([false, true])(
@@ -735,7 +884,11 @@ describe('OpenAI container reuse', () => {
     const childGraph = new StandardGraph({
       agents: [{ agentId: 'child', provider: Providers.OPENAI, clientOptions: s.options }],
     });
-    await session.wrapHandler({ handle: async () => {} }).handle(
+    await withOpenAIContainerTracking({ handle: async () => {} }, (agentId, provider, id) => {
+      if (agentId === session.agent.id && provider === session.agent.provider) {
+        session.record(id);
+      }
+    }).handle(
       GraphEvents.CHAT_MODEL_END,
       {
         output: new AIMessage({

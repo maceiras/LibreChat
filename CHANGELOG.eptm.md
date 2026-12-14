@@ -7,6 +7,11 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-07
 
+- Load the deployment skill catalog without creating an OpenAI container. Acquire
+  a workspace when a skill stages files, Commons imports an image or the primary
+  agent restores attachments. Bind subsequent Python calls to that workspace.
+  Local regressions covered a container outage during a new text chat, a
+  model-selected Excel skill and recovery of a saved workbook after expiry.
 - Add scheduled V2 retention for inactive conversations, with durable recovery for
   related data and reference checks before removing attachment storage.
 - Require a live LibreChat session, the deployment-wide `ADMIN` role, `access:admin` and

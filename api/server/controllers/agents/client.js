@@ -5149,7 +5149,7 @@ class AgentClient extends BaseClient {
            *  parent slot before the text step reaches the normal handlers. */
           customHandlers: {
             ...customHandlers,
-            [GraphEvents.CHAT_MODEL_END]: this.openAIContainer.wrapHandler(
+            [GraphEvents.CHAT_MODEL_END]: nativeWorkspaces.wrapHandler(
               customHandlers[GraphEvents.CHAT_MODEL_END],
             ),
           },
@@ -5991,7 +5991,7 @@ class AgentClient extends BaseClient {
         // steer parts spliced in while the resumed segment streams.
         customHandlers: {
           ...customHandlers,
-          [GraphEvents.CHAT_MODEL_END]: this.openAIContainer.wrapHandler(
+          [GraphEvents.CHAT_MODEL_END]: nativeWorkspaces.wrapHandler(
             customHandlers[GraphEvents.CHAT_MODEL_END],
           ),
         },

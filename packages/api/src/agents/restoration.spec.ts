@@ -1,11 +1,16 @@
+import path from 'node:path';
 import { Types } from 'mongoose';
 import { Readable } from 'node:stream';
+import { readFile } from 'node:fs/promises';
+import { Providers } from '@librechat/agents';
 import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import { FileContext, FileSources } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 import { collectRestorableFileIds, restoreContainerFiles } from './restoration';
+import { prepareOpenAIContainer } from './container';
+import { createOpenAIResources } from './native';
 
 const owner = new Types.ObjectId();
 const ownerId = owner.toString();
@@ -72,12 +77,21 @@ function openAIClient(remoteByContainer: Map<string, RemoteFile[]> = new Map()) 
   const uploads: Array<{ containerId: string; name: string; bytes: Buffer }> = [];
   let failUploads = false;
   let failLists = false;
+  let containerCreates = 0;
   const fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const parsed = new URL(String(url));
     const parts = parsed.pathname.split('/');
     const containerIndex = parts.indexOf('containers');
     const containerId = parts[containerIndex + 1];
-    if ((init?.method ?? 'GET') === 'GET') {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'POST' && parts[parts.length - 1] === 'containers') {
+      containerCreates++;
+      const id = containerCreates === 1 ? 'cntr_initial' : 'cntr_replacement';
+      return new Response(JSON.stringify({ id, status: 'active' }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (method === 'GET') {
       const remoteFiles = remoteByContainer.get(containerId) ?? [];
       if (parts[parts.length - 1] === 'content') {
         const remote = remoteFiles.find(({ id }) => id === parts[parts.length - 2]);
@@ -581,4 +595,103 @@ describe('restoreContainerFiles', () => {
     ).rejects.toThrow('cancelled');
     expect(activeApi.uploads).toHaveLength(0);
   });
+});
+
+describe('durable workbook restoration across managed container replacement', () => {
+  it.each(['missing', 'expired'] as const)(
+    'restores exact persisted bytes before the next model step when the signed container is %s',
+    async (expiredContainer) => {
+      const workbookBytes = await readFile(path.join(__dirname, '../files/documents/sample.xlsx'));
+      const api = openAIClient();
+      const agent = {
+        id: 'primary',
+        provider: Providers.OPENAI,
+        additional_instructions: '',
+        model_parameters: {
+          apiKey: 'test-key',
+          model: 'gpt-6.2-sol',
+          useResponsesApi: true,
+          configuration: { baseURL: 'https://openai.example/v1', fetch: api.fetch },
+        },
+        tools: [{ type: 'code_interpreter' as const, container: { type: 'auto' as const } }],
+      };
+      const signal = new AbortController().signal;
+      const claim = jest.fn(async () => true);
+      const session = { userId: ownerId, tenantId: 'tenant-1', conversationId, claim, signal };
+      const first = await prepareOpenAIContainer(agent, {
+        ...session,
+        messageId: 'reply-workbook',
+        history: [],
+        now: () => 1_800_000_000_000,
+      });
+
+      await expect(first.ensure()).resolves.toBe('cntr_initial');
+      const signedSnapshot = first.snapshot();
+      expect(signedSnapshot).toMatchObject({
+        id: 'cntr_initial',
+        signature: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      api.fetch.mockImplementationOnce(
+        async () =>
+          new Response(
+            JSON.stringify(
+              expiredContainer === 'missing'
+                ? { error: { message: 'Container unavailable' } }
+                : { id: 'cntr_initial', status: 'expired' },
+            ),
+            { status: expiredContainer === 'missing' ? 404 : 200 },
+          ),
+      );
+
+      const workbook = storedFile('durable-workbook', 'sample.xlsx', {
+        bytes: workbookBytes.byteLength,
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        context: FileContext.execute_code,
+      });
+      const assistant = message('reply-workbook', null, false, [], [workbook.file_id]);
+      assistant.metadata = { openAIContainer: signedSnapshot };
+      const history = [assistant, message('continue', 'reply-workbook', true)];
+      const followup = await prepareOpenAIContainer(agent, {
+        ...session,
+        messageId: 'reply-2',
+        parentMessageId: 'continue',
+        history,
+        now: () => 1_800_000_001_000,
+      });
+      expect(followup.agent.additional_instructions).toContain('starts empty');
+
+      const restoration = restoreParams({
+        currentMessages: history,
+        files: [workbook],
+        contents: new Map([[workbook.filepath, workbookBytes]]),
+        client: api.client,
+      });
+      const instructions = await createOpenAIResources({
+        req: restoration.params.req,
+        getFiles: jest.fn(async () => [workbook]),
+        getSkillByName: jest.fn(async () => null),
+        listSkillFiles: jest.fn(async () => []),
+        getStrategyFunctions: restoration.params.getStrategyFunctions,
+      }).prepare({
+        container: followup,
+        agent: followup.agent,
+        conversationId,
+        history,
+        payload: [],
+        signal,
+      });
+
+      expect(api.uploads).toHaveLength(1);
+      expect(api.uploads[0]).toEqual(
+        expect.objectContaining({
+          containerId: 'cntr_replacement',
+          bytes: workbookBytes,
+        }),
+      );
+      expect(instructions).toContain(JSON.stringify(`/mnt/data/${api.uploads[0].name}`));
+      expect(followup.agent.tools).toEqual([
+        { type: 'code_interpreter', container: 'cntr_replacement' },
+      ]);
+    },
+  );
 });

@@ -3,6 +3,7 @@ import type { FileMethods } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { PrimeInvokedSkillsDeps, PrimeSkillFilesParams } from './skillFiles';
 import type { ReusableOpenAIContainer } from './container';
+import type { OpenAISkillResourcePrimer } from './bundles';
 import type { InitializedAgent } from './initialize';
 import type { ToolExecuteOptions } from './handlers';
 import type { ServerRequest } from '~/types';
@@ -20,7 +21,7 @@ interface NativeResourceDependencies {
 }
 
 interface NativeResourcePreparation {
-  container: Pick<ReusableOpenAIContainer, 'client' | 'id'>;
+  container: Pick<ReusableOpenAIContainer, 'client' | 'ensure'>;
   agent: Pick<InitializedAgent, 'id'> &
     Partial<
       Pick<
@@ -45,11 +46,15 @@ export interface OpenAIResources {
 }
 
 interface AgentResources {
-  primer?: ReturnType<typeof createOpenAISkillResourcePrimer>;
   accessibleIds: Set<string>;
+  getPrimer?: () => Promise<OpenAISkillResourcePrimer>;
   tools?: ReadonlyMap<string, GenericTool>;
-  unavailable?: string;
 }
+
+const unavailable =
+  'Automatic skill transfer and file restoration are unavailable for this unmanaged ' +
+  'Code Interpreter container. No resource path has been verified. Use only files ' +
+  'confirmed present by the runtime; do not reconstruct scripts from read_file output.';
 
 /** Keep native provider workspaces isolated by agent within one request. */
 export function createOpenAIResources(deps: NativeResourceDependencies): OpenAIResources {
@@ -66,8 +71,9 @@ export function createOpenAIResources(deps: NativeResourceDependencies): OpenAIR
     }
     const files = await deps.listSkillFiles(skill._id);
     if (!files.length) return;
-    if (workspace.unavailable) throw new Error(workspace.unavailable);
-    return (await workspace.primer?.ensureSkill(skill, files))?.instructions;
+    if (!workspace.getPrimer) throw new Error(unavailable);
+    const primer = await workspace.getPrimer();
+    return (await primer.ensureSkill(skill, files))?.instructions;
   };
 
   return {
@@ -90,35 +96,42 @@ export function createOpenAIResources(deps: NativeResourceDependencies): OpenAIR
       workspaces.delete(agent.id);
       const accessibleIds = new Set((agent.accessibleSkillIds ?? []).map((id) => id.toString()));
       const client = container.client();
-      const containerId = container.id();
       const user = deps.req.user;
-      if (!client || !containerId || !user) {
-        const hasNativeTool = agent.tools?.some(
-          (tool) => typeof tool === 'object' && 'type' in tool && tool.type === 'code_interpreter',
-        );
-        if (!hasNativeTool) return '';
-        const unavailable =
-          'Automatic skill transfer and file restoration are unavailable for this unmanaged ' +
-          'Code Interpreter container. No resource path has been verified. Use only files ' +
-          'confirmed present by the runtime; do not reconstruct scripts from read_file output.';
-        workspaces.set(agent.id, { accessibleIds, unavailable });
+      const hasNativeTool = agent.tools?.some(
+        (tool) => typeof tool === 'object' && 'type' in tool && tool.type === 'code_interpreter',
+      );
+      if (!hasNativeTool) return '';
+      if (!client || !user) {
+        workspaces.set(agent.id, { accessibleIds });
         return unavailable;
       }
-      const primer = createOpenAISkillResourcePrimer({
-        client,
-        containerId,
-        req: deps.req,
-        getStrategyFunctions: deps.getStrategyFunctions,
-        signal,
-      });
+      const getWorkspace = async () => {
+        signal.throwIfAborted();
+        const containerId = await container.ensure();
+        signal.throwIfAborted();
+        if (!containerId) throw new Error(unavailable);
+        return { client, containerId, signal };
+      };
       const commonsWorkspace = prepareCommonsTools({
         agent,
-        client,
-        containerId,
         signal,
         getSkillByName: deps.getSkillByName,
+        getWorkspace,
       });
-      workspaces.set(agent.id, { accessibleIds, primer, tools: commonsWorkspace?.tools });
+      let primer: OpenAISkillResourcePrimer | undefined;
+      workspaces.set(agent.id, {
+        accessibleIds,
+        tools: commonsWorkspace?.tools,
+        async getPrimer() {
+          const transfer = await getWorkspace();
+          primer ??= createOpenAISkillResourcePrimer({
+            ...transfer,
+            req: deps.req,
+            getStrategyFunctions: deps.getStrategyFunctions,
+          });
+          return primer;
+        },
+      });
 
       const instructions: string[] = [];
       const fresh = new Map(
@@ -152,9 +165,7 @@ export function createOpenAIResources(deps: NativeResourceDependencies): OpenAIR
           ],
         });
         const restored = await restoreContainerFiles({
-          client,
-          containerId,
-          signal,
+          ...(await getWorkspace()),
           req: deps.req,
           conversationId,
           currentMessages: history,

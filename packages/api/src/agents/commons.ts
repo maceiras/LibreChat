@@ -1,10 +1,10 @@
 import { z } from 'zod';
-import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { GraphTools, LCTool, LCToolRegistry } from '@librechat/agents';
 import type { Types } from 'mongoose';
 import type { CommonsImage, CreateCommonsClient } from '../images/commons';
 import type { ToolExecuteOptions } from './handlers';
+import type { ContainerTransfer } from './transfer';
 import { sha256, throwIfAborted, verifyContainerFile } from './transfer';
 import { createCommonsClient } from '../images/commons';
 
@@ -72,8 +72,7 @@ interface CommonsToolAgent {
 
 interface PrepareCommonsToolsParams {
   agent: CommonsToolAgent;
-  client: CustomOpenAIClient;
-  containerId: string;
+  getWorkspace: () => Promise<ContainerTransfer>;
   signal: AbortSignal;
   getSkillByName: NonNullable<ToolExecuteOptions['getSkillByName']>;
   createClient?: CreateCommonsClient;
@@ -142,11 +141,10 @@ function formatSearchResult(
   return JSON.stringify({ images });
 }
 
-/** Register request-scoped Commons definitions and execution callbacks for one native workspace. */
+/** Register request-scoped Commons definitions and callbacks for one native interpreter. */
 export function prepareCommonsTools({
   agent,
-  client,
-  containerId,
+  getWorkspace,
   signal,
   getSkillByName,
   createClient = createCommonsClient,
@@ -207,6 +205,8 @@ export function prepareCommonsTools({
       if (existing) return JSON.stringify(await existing);
 
       const pending = (async (): Promise<ImportedCommonsImage> => {
+        const { client, containerId } = await getWorkspace();
+        throwIfAborted(signal);
         const downloaded = await commons.download({ pageId: page_id, width });
         throwIfAborted(signal);
         const digest = sha256(downloaded.buffer);

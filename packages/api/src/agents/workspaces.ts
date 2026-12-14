@@ -1,11 +1,10 @@
-import type { GenericTool, SubagentResolveContext } from '@librechat/agents';
+import type { EventHandler, GenericTool, SubagentResolveContext } from '@librechat/agents';
 import type { AgentSubagentGraph, TMessage } from 'librechat-data-provider';
 import type { PrimeInvokedSkillsDeps } from './skillFiles';
 import type { ReusableOpenAIContainer } from './container';
 import type { InitializedAgent } from './initialize';
 import type { OpenAIResources } from './native';
-import { collectRestorableFileIds } from './restoration';
-import { prepareOpenAIContainer } from './container';
+import { prepareOpenAIContainer, withOpenAIContainerTracking } from './container';
 
 type OpenAIWorkspaceGraph = {
   definition: AgentSubagentGraph;
@@ -136,15 +135,12 @@ export async function prepareOpenAIWorkspaces({
     .filter((agent): agent is OpenAIWorkspaceAgent => agent !== undefined);
 }
 
-type OpenAIContainerPreparation = Omit<
-  Parameters<typeof prepareOpenAIContainer>[1],
-  'ensureExplicit' | 'history'
->;
+type OpenAIContainerPreparation = Omit<Parameters<typeof prepareOpenAIContainer>[1], 'history'>;
 
 export interface PrepareNativeOpenAIWorkspacesParams {
   /** Ordered run roots; the first root owns the persisted container session. */
   agents: readonly OpenAIWorkspaceAgent[];
-  /** Authenticated per-request container inputs, excluding history and explicit creation policy. */
+  /** Authenticated per-request inputs shared across the agent workspaces. */
   container: OpenAIContainerPreparation;
   /** Current conversation history for the primary agent. */
   history: TMessage[];
@@ -157,6 +153,7 @@ export interface PrepareNativeOpenAIWorkspacesParams {
 export interface PreparedNativeOpenAIWorkspaces {
   container: ReusableOpenAIContainer<OpenAIWorkspaceAgent>;
   roots: OpenAIWorkspaceAgent[];
+  wrapHandler: (handler: EventHandler) => EventHandler;
 }
 
 function appendResourceInstructions(
@@ -222,22 +219,19 @@ export async function prepareNativeOpenAIWorkspaces({
     throw new Error('Native OpenAI workspace preparation requires a primary agent');
   }
 
+  const containers = new Map<string, ReusableOpenAIContainer<OpenAIWorkspaceAgent>>();
   const prepareAgent = async (
     agent: OpenAIWorkspaceAgent,
     agentHistory: TMessage[],
     agentPayload: PrimeInvokedSkillsDeps['payload'],
     signal: AbortSignal,
   ): Promise<ReusableOpenAIContainer<OpenAIWorkspaceAgent>> => {
-    const hasSkillResources = (agent.accessibleSkillIds?.length ?? 0) > 0;
-    const hasRestorableFiles =
-      agentHistory.length > 0 &&
-      collectRestorableFileIds(agentHistory, container.conversationId).length > 0;
     const prepared = await prepareOpenAIContainer(agent, {
       ...container,
       signal,
       history: agentHistory,
-      ensureExplicit: resources != null && (hasSkillResources || hasRestorableFiles),
     });
+    containers.set(agent.id, prepared);
     const instructions = await resources?.prepare({
       container: prepared,
       agent: prepared.agent,
@@ -260,5 +254,13 @@ export async function prepareNativeOpenAIWorkspaces({
     roots,
     async (agent, signal) => (await prepareAgent(agent, [], [], signal)).agent,
   );
-  return { container: primaryContainer, roots };
+  return {
+    container: primaryContainer,
+    roots,
+    wrapHandler: (handler) =>
+      withOpenAIContainerTracking(handler, (agentId, provider, id) => {
+        const workspace = containers.get(agentId);
+        if (workspace?.agent.provider === provider) workspace.record(id);
+      }),
+  };
 }

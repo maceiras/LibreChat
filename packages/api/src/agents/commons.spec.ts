@@ -48,6 +48,7 @@ function fixture() {
     return new Response(bytes, { headers: { 'content-type': 'image/jpeg' } });
   });
   const client = new CustomOpenAIClient({ apiKey: 'test-key', fetch, maxRetries: 0 });
+  const getWorkspace = jest.fn(async () => ({ client, containerId: 'cntr_primary' }));
   const search = jest.fn(async () => [image]);
   const download = jest.fn(async () => ({
     image,
@@ -69,7 +70,17 @@ function fixture() {
     accessibleSkillIds: [skillId],
     activeSkillNames: new Set(['images-commons']),
   };
-  return { agent, bytes, client, createClient, getSkillByName, search, download, fetch };
+  return {
+    agent,
+    bytes,
+    client,
+    getWorkspace,
+    createClient,
+    getSkillByName,
+    search,
+    download,
+    fetch,
+  };
 }
 
 describe('native Wikimedia Commons tools', () => {
@@ -77,8 +88,7 @@ describe('native Wikimedia Commons tools', () => {
     const f = fixture();
     const workspace = prepareCommonsTools({
       agent: f.agent,
-      client: f.client,
-      containerId: 'cntr_primary',
+      getWorkspace: f.getWorkspace,
       signal: new AbortController().signal,
       getSkillByName: f.getSkillByName,
       createClient: f.createClient,
@@ -97,6 +107,7 @@ describe('native Wikimedia Commons tools', () => {
     const searchResult = JSON.parse(String(await searchTool?.invoke({ query: 'Matterhorn' })));
     expect(searchResult.images).toEqual([image]);
     expect(f.search).toHaveBeenCalledWith({ query: 'Matterhorn', limit: undefined });
+    expect(f.getWorkspace).not.toHaveBeenCalled();
 
     const importTool = workspace?.tools.get(IMPORT_COMMONS_IMAGE_TOOL_NAME);
     const imported = JSON.parse(
@@ -114,6 +125,7 @@ describe('native Wikimedia Commons tools', () => {
     );
 
     await importTool?.invoke({ page_id: image.pageId, width: 1200 });
+    expect(f.getWorkspace).toHaveBeenCalledTimes(1);
     expect(f.download).toHaveBeenCalledTimes(1);
     expect(f.fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
     expect(f.getSkillByName).toHaveBeenCalledTimes(3);
@@ -123,8 +135,7 @@ describe('native Wikimedia Commons tools', () => {
     const f = fixture();
     const workspace = prepareCommonsTools({
       agent: f.agent,
-      client: f.client,
-      containerId: 'cntr_primary',
+      getWorkspace: f.getWorkspace,
       signal: new AbortController().signal,
       getSkillByName: f.getSkillByName,
       createClient: f.createClient,
@@ -161,6 +172,7 @@ describe('native Wikimedia Commons tools', () => {
       }),
     ]);
     expect(JSON.parse(String(results[0].content)).images).toEqual([image]);
+    expect(f.getWorkspace).not.toHaveBeenCalled();
   });
 
   it('does not register outside an active, accessible native workspace', () => {
@@ -169,8 +181,7 @@ describe('native Wikimedia Commons tools', () => {
     expect(
       prepareCommonsTools({
         agent: inactive.agent,
-        client: inactive.client,
-        containerId: 'cntr_primary',
+        getWorkspace: inactive.getWorkspace,
         signal: new AbortController().signal,
         getSkillByName: inactive.getSkillByName,
         createClient: inactive.createClient,
@@ -182,8 +193,7 @@ describe('native Wikimedia Commons tools', () => {
     expect(
       prepareCommonsTools({
         agent: noNativeInterpreter.agent,
-        client: noNativeInterpreter.client,
-        containerId: 'cntr_primary',
+        getWorkspace: noNativeInterpreter.getWorkspace,
         signal: new AbortController().signal,
         getSkillByName: noNativeInterpreter.getSkillByName,
         createClient: noNativeInterpreter.createClient,
@@ -195,8 +205,7 @@ describe('native Wikimedia Commons tools', () => {
     expect(
       prepareCommonsTools({
         agent: inaccessible.agent,
-        client: inaccessible.client,
-        containerId: 'cntr_primary',
+        getWorkspace: inaccessible.getWorkspace,
         signal: new AbortController().signal,
         getSkillByName: inaccessible.getSkillByName,
         createClient: inaccessible.createClient,
@@ -217,8 +226,7 @@ describe('native Wikimedia Commons tools', () => {
     expect(
       prepareCommonsTools({
         agent: f.agent,
-        client: f.client,
-        containerId: 'cntr_primary',
+        getWorkspace: f.getWorkspace,
         signal: new AbortController().signal,
         getSkillByName: f.getSkillByName,
         createClient: f.createClient,
@@ -230,19 +238,30 @@ describe('native Wikimedia Commons tools', () => {
 
   it('revalidates skill access before every callback', async () => {
     const f = fixture();
+    const getSkillByName = jest.fn(async () => null);
     const workspace = prepareCommonsTools({
       agent: f.agent,
-      client: f.client,
-      containerId: 'cntr_primary',
+      getWorkspace: f.getWorkspace,
       signal: new AbortController().signal,
-      getSkillByName: jest.fn(async () => null),
+      getSkillByName,
       createClient: f.createClient,
     });
 
     await expect(
+      workspace?.tools.get(IMPORT_COMMONS_IMAGE_TOOL_NAME)?.invoke({ page_id: 0 }),
+    ).rejects.toThrow();
+    expect(getSkillByName).not.toHaveBeenCalled();
+
+    await expect(
       workspace?.tools.get(SEARCH_COMMONS_IMAGES_TOOL_NAME)?.invoke({ query: 'Matterhorn' }),
     ).rejects.toThrow('not accessible');
+    await expect(
+      workspace?.tools.get(IMPORT_COMMONS_IMAGE_TOOL_NAME)?.invoke({ page_id: image.pageId }),
+    ).rejects.toThrow('not accessible');
+    expect(getSkillByName).toHaveBeenCalledTimes(2);
     expect(f.search).not.toHaveBeenCalled();
+    expect(f.download).not.toHaveBeenCalled();
+    expect(f.getWorkspace).not.toHaveBeenCalled();
     expect(f.fetch).not.toHaveBeenCalled();
   });
 
@@ -251,8 +270,7 @@ describe('native Wikimedia Commons tools', () => {
     const abort = new AbortController();
     const workspace = prepareCommonsTools({
       agent: f.agent,
-      client: f.client,
-      containerId: 'cntr_primary',
+      getWorkspace: f.getWorkspace,
       signal: abort.signal,
       getSkillByName: f.getSkillByName,
       createClient: f.createClient,
@@ -264,5 +282,30 @@ describe('native Wikimedia Commons tools', () => {
     ).rejects.toThrow();
     expect(f.getSkillByName).not.toHaveBeenCalled();
     expect(f.search).not.toHaveBeenCalled();
+    expect(f.getWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('can search when the workspace needed for import is unavailable', async () => {
+    const f = fixture();
+    f.getWorkspace.mockRejectedValue(new Error('Workspace unavailable'));
+    const workspace = prepareCommonsTools({
+      agent: f.agent,
+      getWorkspace: f.getWorkspace,
+      signal: new AbortController().signal,
+      getSkillByName: f.getSkillByName,
+      createClient: f.createClient,
+    });
+
+    const searchTool = workspace?.tools.get(SEARCH_COMMONS_IMAGES_TOOL_NAME);
+    await expect(searchTool?.invoke({ query: 'Matterhorn' })).resolves.toEqual(expect.any(String));
+    expect(f.getWorkspace).not.toHaveBeenCalled();
+
+    const importTool = workspace?.tools.get(IMPORT_COMMONS_IMAGE_TOOL_NAME);
+    await expect(importTool?.invoke({ page_id: image.pageId })).rejects.toThrow(
+      'Workspace unavailable',
+    );
+    expect(f.getWorkspace).toHaveBeenCalledTimes(1);
+    expect(f.download).not.toHaveBeenCalled();
+    expect(f.fetch).not.toHaveBeenCalled();
   });
 });

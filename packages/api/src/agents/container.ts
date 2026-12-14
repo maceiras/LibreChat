@@ -66,8 +66,6 @@ interface ContainerOptions {
   history: Pick<TMessage, 'messageId' | 'conversationId' | 'isCreatedByUser' | 'metadata'>[];
   claim: MessageMethods['claimOpenAIContainer'];
   signal: AbortSignal;
-  /** Create a native OpenAI container before the run when files must be staged. */
-  ensureExplicit?: boolean;
   now?: () => number;
 }
 
@@ -83,7 +81,10 @@ export interface ReusableOpenAIContainer<T extends ContainerAgent = InitializedA
   agent: T;
   id: () => string | undefined;
   client: () => CustomOpenAIClient | undefined;
-  wrapHandler: (handler: EventHandler) => EventHandler;
+  /** Acquire and bind this run's managed container when resources need staging. */
+  ensure: () => Promise<string | undefined>;
+  /** Bind a provider-created container observed for this agent during the run. */
+  record: (id: string) => void;
   snapshot: () => OpenAIContainerSession | undefined;
 }
 
@@ -105,6 +106,25 @@ function lastContainer(output: NonNullable<ModelEndData>['output']): string | un
   }
 }
 
+/** Route provider-created container IDs to the matching request-local agent handle. */
+export function withOpenAIContainerTracking(
+  handler: EventHandler,
+  onContainer: (agentId: string, provider: string, id: string) => void,
+): EventHandler {
+  return {
+    async handle(event, data, metadata, graph) {
+      if (event === GraphEvents.CHAT_MODEL_END && graph && metadata) {
+        const id = lastContainer((data as ModelEndData)?.output);
+        if (id) {
+          const context = graph.getAgentContext(metadata);
+          onContainer(context.agentId, context.provider, id);
+        }
+      }
+      await handler.handle(event, data, metadata, graph);
+    },
+  };
+}
+
 /** Reuse only a signed, server-loaded ancestor, atomically consumed by one continuation. */
 export async function prepareOpenAIContainer<T extends ContainerAgent>(
   agent: T,
@@ -118,16 +138,17 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
     history,
     claim,
     signal,
-    ensureExplicit = false,
     now = Date.now,
   }: ContainerOptions,
 ): Promise<ReusableOpenAIContainer<T>> {
   let current: OpenAIContainerSession | undefined;
+  const currentId = () => current?.id;
   const unchanged: ReusableOpenAIContainer<T> = {
     agent,
     id: () => undefined,
     client: () => undefined,
-    wrapHandler: (handler) => handler,
+    ensure: async () => undefined,
+    record: () => undefined,
     snapshot: () => undefined,
   };
   const options = agent.model_parameters as OpenAIClientOptions | undefined;
@@ -151,6 +172,18 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
   const parsedTool = automaticToolSchema.safeParse(nativeTool);
   if (!parsedTool.success) return unchanged;
   const apiKey = options.apiKey;
+  /**
+   * Keep one request-private descriptor for the whole graph run. The provider can
+   * still create an automatic container on the first model step. Once either the
+   * host acquires a container or the provider reports one, mutating this stable
+   * object binds every subsequent model step without touching the saved agent.
+   */
+  const managedTool: {
+    type: 'code_interpreter';
+    container: string | typeof parsedTool.data.container;
+  } = {
+    ...parsedTool.data,
+  };
 
   const resolveClientOptions = (body: {
     messageId: string;
@@ -208,6 +241,37 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
       .digest('hex');
   const remember = (id: string, updatedAt: number) => {
     current = { id, updatedAt, signature: sign(id, updatedAt, messageId) };
+    managedTool.container = id;
+  };
+  const record = (id: string) => {
+    if (current && current.id !== id) return;
+    remember(id, now());
+  };
+
+  let ensurePending: Promise<string | undefined> | undefined;
+  const ensure = (): Promise<string | undefined> => {
+    if (current) return Promise.resolve(current.id);
+    if (signal.aborted) return Promise.resolve(undefined);
+    if (ensurePending) return ensurePending;
+
+    ensurePending = (async () => {
+      const { memory_limit, file_ids } = parsedTool.data.container;
+      const container = await client.containers.create(
+        {
+          name: containerName(conversationId),
+          ...(memory_limit !== undefined && { memory_limit }),
+          ...(file_ids !== undefined && { file_ids }),
+        },
+        { signal },
+      );
+      if (!signal.aborted && !current) {
+        remember(container.id, now());
+      }
+      return currentId();
+    })().finally(() => {
+      ensurePending = undefined;
+    });
+    return ensurePending;
   };
 
   let reset = false;
@@ -247,47 +311,21 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
     break;
   }
 
-  if (!current && ensureExplicit && !signal.aborted) {
-    const { memory_limit, file_ids } = parsedTool.data.container;
-    const container = await client.containers.create(
-      {
-        name: containerName(conversationId),
-        ...(memory_limit !== undefined && { memory_limit }),
-        ...(file_ids !== undefined && { file_ids }),
-      },
-      { signal },
-    );
-    if (!signal.aborted) {
-      remember(container.id, now());
-    }
-  }
-
   return {
     agent: {
       ...agent,
       model_parameters: clientOptions,
-      tools: tools.map((tool) =>
-        tool === nativeTool && current ? { ...parsedTool.data, container: current.id } : tool,
-      ),
+      tools: tools.map((tool) => (tool === nativeTool ? managedTool : tool)),
       ...(reset && {
         additional_instructions: [agent.additional_instructions, resetInstructions]
           .filter(Boolean)
           .join('\n\n'),
       }),
     },
-    id: () => current?.id,
+    id: currentId,
     client: () => client,
+    ensure,
+    record,
     snapshot: () => (current ? { ...current } : undefined),
-    wrapHandler: (handler) => ({
-      async handle(event, data, metadata, graph) {
-        await handler.handle(event, data, metadata, graph);
-        if (event !== GraphEvents.CHAT_MODEL_END || !graph || !metadata) return;
-        const id = lastContainer((data as ModelEndData)?.output);
-        if (!id) return;
-        const context = graph.getAgentContext(metadata);
-        if (context.agentId !== agent.id || context.provider !== agent.provider) return;
-        remember(id, now());
-      },
-    }),
   };
 }
