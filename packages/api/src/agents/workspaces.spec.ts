@@ -4,10 +4,12 @@ import { Readable } from 'node:stream';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import { GraphEvents, Providers, StandardGraph } from '@librechat/agents';
 import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
-import type { OpenAIClientOptions } from '@librechat/agents';
+import type { OpenAIClientOptions, ToolExecuteBatchRequest } from '@librechat/agents';
+import type { TMessage } from 'librechat-data-provider';
 import type { OpenAILazyWorkspaceDescriptor, OpenAIWorkspaceAgent } from './workspaces';
 import type { ServerRequest } from '~/types';
 import { prepareNativeOpenAIWorkspaces, prepareOpenAIWorkspaces } from './workspaces';
+import { createToolExecuteHandler } from './handlers';
 import { createOpenAIResources } from './native';
 import * as containerModule from './container';
 
@@ -56,10 +58,10 @@ function json(value: unknown): Response {
 }
 
 function nativeFetch({
-  requestSkill = false,
+  requestWorkspace = false,
   containersAvailable = true,
 }: {
-  requestSkill?: boolean;
+  requestWorkspace?: boolean;
   containersAvailable?: boolean;
 } = {}) {
   const requestTools: unknown[][] = [];
@@ -92,8 +94,8 @@ function nativeFetch({
     responseRequests.push(href);
     const body = JSON.parse(String(init?.body)) as { tools?: unknown[] };
     requestTools.push(body.tools ?? []);
-    const callSkill = requestSkill && requestTools.length === 1;
-    const text = requestSkill ? 'Workbook created' : 'A pivot table summarizes data.';
+    const callSkill = requestWorkspace && requestTools.length === 1;
+    const text = requestWorkspace ? 'Workbook created' : 'A pivot table summarizes data.';
     return json({
       id: callSkill ? 'resp_skill' : 'resp_answer',
       object: 'response',
@@ -106,7 +108,7 @@ function nativeFetch({
               type: 'function_call',
               id: 'fc_load_excel',
               call_id: 'call_load_excel',
-              name: 'load_excel_skill',
+              name: 'prepare_workspace',
               arguments: '{}',
               status: 'completed',
             },
@@ -280,7 +282,7 @@ describe('prepareOpenAIWorkspaces', () => {
       fileCount: 1,
       version: 1,
     };
-    const runtime = nativeFetch({ requestSkill: true });
+    const runtime = nativeFetch({ requestWorkspace: true });
     const resources = createOpenAIResources({
       req: { user: { id: new Types.ObjectId().toString(), tenantId: 'tenant-1' } } as ServerRequest,
       getSkillByName: jest.fn(async () => skill),
@@ -298,23 +300,12 @@ describe('prepareOpenAIWorkspaces', () => {
         getDownloadStream: async () => Readable.from('print(42)\n'),
       }),
     });
-    const acquireWorkspace = new DynamicStructuredTool({
-      name: 'load_excel_skill',
-      description: 'Load Excel skill resources',
-      schema: z.object({}),
-      func: async () => {
-        const instructions = await resources.primeSkill(skill, 'primary');
-        return instructions ?? 'No resources loaded';
-      },
-    });
     const source = agent('primary');
     const options = modelParameters(runtime.fetch);
     source.accessibleSkillIds = [skillId];
+    source.manualSkillPrimes = [skill];
     source.model_parameters = { ...source.model_parameters, ...options };
-    source.tools = [
-      { type: 'code_interpreter', container: { type: 'auto' } } as never,
-      acquireWorkspace,
-    ];
+    source.tools = [{ type: 'code_interpreter', container: { type: 'auto' } } as never];
     const signal = new AbortController().signal;
     const native = await prepareNativeOpenAIWorkspaces({
       agents: [source],
@@ -340,17 +331,33 @@ describe('prepareOpenAIWorkspaces', () => {
           agentId: prepared.id,
           provider: Providers.OPENAI,
           tools: prepared.tools,
+          toolDefinitions: prepared.toolDefinitions,
+          toolRegistry: prepared.toolRegistry,
           clientOptions: options,
         },
       ],
     });
 
-    const result = await graph
-      .createAgentNode(prepared.id)
-      .invoke(
-        { messages: [new HumanMessage('Create an Excel workbook.')] },
-        { configurable: { thread_id: graph.runId }, recursionLimit: 12 },
-      );
+    const execute = createToolExecuteHandler({
+      loadTools: async (names, agentId) => ({
+        loadedTools: resources.loadTools(names, agentId),
+      }),
+    });
+    const result = await graph.createAgentNode(prepared.id).invoke(
+      { messages: [new HumanMessage('Create an Excel workbook.')] },
+      {
+        configurable: { thread_id: graph.runId, run_id: graph.runId },
+        recursionLimit: 12,
+        callbacks: [
+          {
+            handleCustomEvent: async (name: string, data: unknown) => {
+              if (name !== 'on_tool_execute') return;
+              await execute.handle(name, data as ToolExecuteBatchRequest);
+            },
+          },
+        ],
+      },
+    );
 
     expect(result.messages[result.messages.length - 1]?.content).toEqual([
       expect.objectContaining({ type: 'text', text: 'Workbook created' }),
@@ -368,7 +375,10 @@ describe('prepareOpenAIWorkspaces', () => {
         ? tool.container
         : undefined;
     });
-    expect(containers).toEqual([{ type: 'auto' }, 'cntr_lazy']);
+    expect(runtime.requestTools[0]).toContainEqual(
+      expect.objectContaining({ name: 'prepare_workspace' }),
+    );
+    expect(containers).toEqual([undefined, 'cntr_lazy']);
     expect(runtime.containerRequests).toEqual([
       'https://openai.example/v1/containers',
       expect.stringContaining('/containers/cntr_lazy/files?'),
@@ -379,54 +389,107 @@ describe('prepareOpenAIWorkspaces', () => {
     expect(source.tools[0]).toEqual({ type: 'code_interpreter', container: { type: 'auto' } });
   });
 
-  it('answers a fresh text chat with accessible skills while the container endpoint is down', async () => {
-    const runtime = nativeFetch({ containersAvailable: false });
-    const source = agent('primary');
-    const options = modelParameters(runtime.fetch);
-    source.accessibleSkillIds = [new Types.ObjectId()];
-    source.model_parameters = { ...source.model_parameters, ...options };
-    source.tools = [{ type: 'code_interpreter', container: { type: 'auto' } } as never];
-    const signal = new AbortController().signal;
-    const native = await prepareNativeOpenAIWorkspaces({
-      agents: [source],
-      container: {
+  it.each([false, true])(
+    'answers text during a container outage (recent signed session %s)',
+    async (recent) => {
+      const runtime = nativeFetch({ containersAvailable: false });
+      const source = agent('primary');
+      const options = modelParameters(runtime.fetch);
+      source.accessibleSkillIds = [new Types.ObjectId()];
+      source.model_parameters = { ...source.model_parameters, ...options };
+      source.tools = [{ type: 'code_interpreter', container: { type: 'auto' } } as never];
+      const signal = new AbortController().signal;
+      const claim = jest.fn(async () => true);
+      const container = {
         userId: 'user-1',
         tenantId: 'tenant-1',
         conversationId: 'conversation-1',
         messageId: 'message-1',
-        claim: jest.fn(async () => true),
+        claim,
         signal,
-      },
-      history: [],
-      payload: [],
-      resources: { prepare: jest.fn(async () => '') },
-    });
-    const prepared = native.roots[0];
-    const graph = new StandardGraph({
-      runId: 'text-with-container-outage',
-      agents: [
-        {
-          agentId: prepared.id,
-          provider: Providers.OPENAI,
-          tools: prepared.tools,
-          clientOptions: options,
-        },
-      ],
-    });
+      };
+      const history: TMessage[] = [];
+      if (recent) {
+        const previous = await containerModule.prepareOpenAIContainer(source, {
+          ...container,
+          history,
+        });
+        previous.record('cntr_recent');
+        history.push({
+          messageId: container.messageId,
+          conversationId: container.conversationId,
+          metadata: { openAIContainer: previous.snapshot() },
+          parentMessageId: null,
+          text: 'Earlier calculation',
+          isCreatedByUser: false,
+          files: [{ file_id: 'stored-file' }],
+        } as TMessage);
+      }
+      const getStrategyFunctions = jest.fn();
+      const resources = createOpenAIResources({
+        req: { user: { id: container.userId, tenantId: container.tenantId } } as ServerRequest,
+        getSkillByName: jest.fn(),
+        listSkillFiles: jest.fn(),
+        getFiles: jest.fn(async () => []),
+        getStrategyFunctions,
+      });
+      const native = await prepareNativeOpenAIWorkspaces({
+        agents: [source],
+        container: { ...container, messageId: 'message-2' },
+        history,
+        payload: [],
+        resources,
+      });
+      const prepared = native.roots[0];
+      const graph = new StandardGraph({
+        runId: 'text-with-container-outage',
+        agents: [
+          {
+            agentId: prepared.id,
+            provider: Providers.OPENAI,
+            tools: prepared.tools,
+            toolDefinitions: prepared.toolDefinitions,
+            toolRegistry: prepared.toolRegistry,
+            clientOptions: options,
+          },
+        ],
+      });
 
-    const result = await graph
-      .createAgentNode(prepared.id)
-      .invoke(
-        { messages: [new HumanMessage('What is a pivot table?')] },
-        { configurable: { thread_id: graph.runId }, recursionLimit: 12 },
-      );
+      const result = await graph
+        .createAgentNode(prepared.id)
+        .invoke(
+          { messages: [new HumanMessage('What is a pivot table?')] },
+          { configurable: { thread_id: graph.runId }, recursionLimit: 12 },
+        );
 
-    expect(result.messages[result.messages.length - 1]?.content).toEqual([
-      expect.objectContaining({ type: 'text', text: 'A pivot table summarizes data.' }),
-    ]);
-    expect(runtime.containerRequests).toEqual([]);
-    expect(runtime.responseRequests).toEqual(['https://openai.example/v1/responses']);
-  });
+      expect(result.messages[result.messages.length - 1]?.content).toEqual([
+        expect.objectContaining({ type: 'text', text: 'A pivot table summarizes data.' }),
+      ]);
+      expect(runtime.containerRequests).toEqual([]);
+      expect(runtime.responseRequests).toEqual(['https://openai.example/v1/responses']);
+      expect(runtime.requestTools[0]).toEqual([
+        expect.objectContaining({ name: 'prepare_workspace' }),
+      ]);
+      expect(claim).not.toHaveBeenCalled();
+      expect(getStrategyFunctions).not.toHaveBeenCalled();
+      expect(native.container.snapshot()).toBeUndefined();
+
+      const [tool] = resources.loadTools(['prepare_workspace'], prepared.id);
+      await expect(tool.invoke({})).resolves.toContain('Workspace unavailable');
+      expect(runtime.containerRequests).toEqual([
+        'https://openai.example/v1/containers' + (recent ? '/cntr_recent' : ''),
+      ]);
+      expect(claim).not.toHaveBeenCalled();
+      expect(prepared.tools).toHaveLength(0);
+      if (recent) {
+        runtime.fetch.mockResolvedValueOnce(json({ id: 'cntr_recent', status: 'active' }));
+        await expect(tool.invoke({})).resolves.toContain('Code Interpreter is ready');
+        expect(claim).toHaveBeenCalledTimes(1);
+        expect(prepared.tools).toEqual([{ type: 'code_interpreter', container: 'cntr_recent' }]);
+        expect(native.container.id()).toBe('cntr_recent');
+      }
+    },
+  );
 
   it('prepares a lazy child only after its resolver returns a full configuration', async () => {
     const primary = agent('primary');

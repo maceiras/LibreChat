@@ -1000,6 +1000,39 @@ describe('getEndpointFileConfig', () => {
       expect(merged.skills?.fileSizeLimit).toBe(50 * 1024 * 1024);
     });
 
+    it('bounds Code Interpreter output files per turn and converts configured MiB', () => {
+      expect(mergeFileConfig(undefined).codeInterpreterOutput).toEqual({
+        fileLimit: 10,
+        totalSizeLimit: 64 * 1024 * 1024,
+        transferTimeoutMs: 120_000,
+      });
+
+      const parsed = fileConfigSchema.parse({
+        codeInterpreterOutput: {
+          fileLimit: 3,
+          totalSizeLimit: 24,
+          transferTimeoutMs: 45_000,
+        },
+      });
+      expect(mergeFileConfig(parsed).codeInterpreterOutput).toEqual({
+        fileLimit: 3,
+        totalSizeLimit: 24 * 1024 * 1024,
+        transferTimeoutMs: 45_000,
+      });
+    });
+
+    it('rejects invalid Code Interpreter output limits', () => {
+      expect(fileConfigSchema.safeParse({ codeInterpreterOutput: { fileLimit: -1 } }).success).toBe(
+        false,
+      );
+      expect(
+        fileConfigSchema.safeParse({ codeInterpreterOutput: { totalSizeLimit: -1 } }).success,
+      ).toBe(false);
+      expect(
+        fileConfigSchema.safeParse({ codeInterpreterOutput: { transferTimeoutMs: 0 } }).success,
+      ).toBe(false);
+    });
+
     it('should preserve disabled: false in merged config', () => {
       const dynamicConfig = {
         endpoints: {

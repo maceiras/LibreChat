@@ -1,6 +1,8 @@
 import { Types } from 'mongoose';
 import { Readable } from 'node:stream';
 import { CustomOpenAIClient } from '@librechat/agents/llm/openai';
+import type { IMongoFile } from '@librechat/data-schemas';
+import type { TMessage } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 import { IMPORT_COMMONS_IMAGE_TOOL_NAME, SEARCH_COMMONS_IMAGES_TOOL_NAME } from './commons';
 import { createOpenAIResources } from './native';
@@ -52,13 +54,16 @@ function fixture() {
       bytes: 12,
     },
   ]);
-  const getFiles = jest.fn(async () => []);
+  const getFiles = jest.fn(async (): Promise<IMongoFile[]> => []);
+  const getDownloadStream = jest.fn(async (_req: ServerRequest, _path: string) =>
+    Readable.from('print(42)\n'),
+  );
   const resources = createOpenAIResources({
     req,
     getSkillByName,
     listSkillFiles,
     getFiles,
-    getStrategyFunctions: () => ({ getDownloadStream: async () => Readable.from('print(42)\n') }),
+    getStrategyFunctions: () => ({ getDownloadStream }),
   });
   const preparation = {
     container: { ensure, client: () => client },
@@ -74,6 +79,10 @@ function fixture() {
   };
   return {
     resources,
+    req,
+    getDownloadStream,
+    prepareWorkspace: (agentId = 'primary', file_ids: string[] = []) =>
+      resources.loadTools(['prepare_workspace'], agentId)[0].invoke({ file_ids }),
     preparation,
     skill,
     ensure,
@@ -85,12 +94,15 @@ function fixture() {
 }
 
 describe('native OpenAI resource wiring', () => {
-  it('prepares the exact manually selected skill before the first model call', async () => {
+  it('stages the exact manually selected skill only after a workspace request', async () => {
     const f = fixture();
-    const instructions = await f.resources.prepare({
+    await f.resources.prepare({
       ...f.preparation,
       agent: { ...f.preparation.agent, manualSkillPrimes: [f.skill] },
     });
+    expect(f.ensure).not.toHaveBeenCalled();
+    expect(f.listSkillFiles).not.toHaveBeenCalled();
+    const instructions = await f.prepareWorkspace();
     expect(f.getSkillByName).toHaveBeenCalledWith('office', [f.skill._id]);
     expect(instructions).toContain('/mnt/data/provider-prefix-resource-1.zip');
     expect(instructions).not.toContain('print(42)');
@@ -100,7 +112,7 @@ describe('native OpenAI resource wiring', () => {
 
   it('restages a historical skill in the current container', async () => {
     const f = fixture();
-    const instructions = await f.resources.prepare({
+    await f.resources.prepare({
       ...f.preparation,
       payload: [
         {
@@ -117,6 +129,8 @@ describe('native OpenAI resource wiring', () => {
         },
       ],
     });
+    expect(f.ensure).not.toHaveBeenCalled();
+    const instructions = await f.prepareWorkspace();
     expect(instructions).toContain('/mnt/data/provider-prefix-resource-1.zip');
     expect(f.getSkillByName).toHaveBeenCalledWith('office', [f.skill._id]);
     expect(f.ensure).toHaveBeenCalledTimes(1);
@@ -142,7 +156,7 @@ describe('native OpenAI resource wiring', () => {
         },
       ],
     });
-    expect(instructions).toBe('');
+    expect(instructions).toContain('prepare_workspace');
     expect(f.fetch).not.toHaveBeenCalled();
     expect(f.listSkillFiles).not.toHaveBeenCalled();
     expect(f.ensure).not.toHaveBeenCalled();
@@ -157,20 +171,22 @@ describe('native OpenAI resource wiring', () => {
       agent: { ...f.preparation.agent, manualSkillPrimes: [f.skill] },
     });
 
-    expect(instructions).toBe('');
-    expect(f.listSkillFiles).toHaveBeenCalledWith(f.skill._id);
+    expect(instructions).toContain('prepare_workspace');
+    expect(f.listSkillFiles).not.toHaveBeenCalled();
     expect(f.ensure).not.toHaveBeenCalled();
     expect(f.fetch).not.toHaveBeenCalled();
   });
 
   it('supports autonomous loading but never shares the primary workspace with another agent', async () => {
     const f = fixture();
-    await expect(f.resources.prepare(f.preparation)).resolves.toBe('');
+    await expect(f.resources.prepare(f.preparation)).resolves.toContain('prepare_workspace');
     expect(f.ensure).not.toHaveBeenCalled();
     expect(await f.resources.primeSkill(f.skill, 'secondary')).toBeUndefined();
     expect(await f.resources.primeSkill(f.skill)).toBeUndefined();
     expect(f.fetch).not.toHaveBeenCalled();
-    expect(await f.resources.primeSkill(f.skill, 'primary')).toContain('/mnt/data/');
+    expect(await f.resources.primeSkill(f.skill, 'primary')).toContain('prepare_workspace');
+    expect(f.ensure).not.toHaveBeenCalled();
+    expect(await f.prepareWorkspace()).toContain('/mnt/data/');
     expect(f.ensure).toHaveBeenCalledTimes(1);
     await expect(
       f.resources.primeSkill({ ...f.skill, _id: new Types.ObjectId() }, 'primary'),
@@ -182,7 +198,7 @@ describe('native OpenAI resource wiring', () => {
     const ensureSecondary = jest.fn(async () => 'cntr_secondary');
     const ensureRestricted = jest.fn(async () => 'cntr_restricted');
     await Promise.all([
-      f.resources.prepare(f.preparation),
+      f.resources.prepare({ ...f.preparation, agent: { ...f.preparation.agent } }),
       f.resources.prepare({
         ...f.preparation,
         agent: { ...f.preparation.agent, id: 'secondary' },
@@ -197,8 +213,10 @@ describe('native OpenAI resource wiring', () => {
     expect(f.ensure).not.toHaveBeenCalled();
     expect(ensureSecondary).not.toHaveBeenCalled();
     expect(ensureRestricted).not.toHaveBeenCalled();
-    await expect(f.resources.primeSkill(f.skill, 'primary')).resolves.toContain('/mnt/data/');
-    await expect(f.resources.primeSkill(f.skill, 'secondary')).resolves.toContain('/mnt/data/');
+    await f.resources.primeSkill(f.skill, 'primary');
+    await f.resources.primeSkill(f.skill, 'secondary');
+    await expect(f.prepareWorkspace()).resolves.toContain('/mnt/data/');
+    await expect(f.prepareWorkspace('secondary')).resolves.toContain('/mnt/data/');
     await expect(f.resources.primeSkill(f.skill, 'restricted')).rejects.toThrow('not accessible');
     expect(f.ensure).toHaveBeenCalledTimes(1);
     expect(ensureSecondary).toHaveBeenCalledTimes(1);
@@ -238,6 +256,7 @@ describe('native OpenAI resource wiring', () => {
     const f = fixture();
     await f.resources.prepare(f.preparation);
 
+    await f.prepareWorkspace();
     const results = await Promise.all([
       f.resources.primeSkill(f.skill, 'primary'),
       f.resources.primeSkill(f.skill, 'primary'),
@@ -247,7 +266,7 @@ describe('native OpenAI resource wiring', () => {
       expect.stringContaining('/mnt/data/'),
       expect.stringContaining('/mnt/data/'),
     ]);
-    expect(f.ensure).toHaveBeenCalledTimes(2);
+    expect(f.ensure).toHaveBeenCalledTimes(1);
     const uploadedUrls = f.fetch.mock.calls
       .filter(([, init]) => init?.method === 'POST')
       .map(([url]) => String(url));
@@ -274,8 +293,63 @@ describe('native OpenAI resource wiring', () => {
 
     expect(f.getFiles).toHaveBeenCalledTimes(1);
     expect(instructions).toContain('record-missing');
+    await expect(f.prepareWorkspace('primary', ['missing-file'])).resolves.toContain('unavailable');
+    expect(f.ensure).not.toHaveBeenCalled();
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it('loads selected originals on demand, including later and concurrent requests', async () => {
+    const f = fixture();
+    const files = ['report.pdf', 'data.csv', 'draft.docx', 'foreign.xlsx'].map(
+      (filename) =>
+        ({
+          file_id: filename,
+          filename,
+          source: 'local',
+          filepath: '/storage/' + filename,
+          bytes: 10,
+          user: new Types.ObjectId(f.req.user?.id),
+          tenantId: filename === 'foreign.xlsx' ? 'another' : 'tenant-1',
+          type: 'application/octet-stream',
+        }) as IMongoFile,
+    );
+    f.getFiles.mockResolvedValue(files);
+    const history = [
+      {
+        messageId: 'user-1',
+        parentMessageId: null,
+        conversationId: f.preparation.conversationId,
+        isCreatedByUser: true,
+        text: 'Summarize this report',
+        files: files.map(({ file_id }) => ({ file_id })),
+      },
+    ] as TMessage[];
+    const inventory = await f.resources.prepare({ ...f.preparation, history });
+    expect(inventory).toContain('report.pdf');
+    expect(inventory).not.toContain('foreign.xlsx');
+    expect(inventory).not.toContain('/storage/');
+    expect(f.getDownloadStream).not.toHaveBeenCalled();
+    await expect(f.prepareWorkspace('primary', ['foreign.xlsx'])).resolves.toContain('unavailable');
+    expect(f.ensure).not.toHaveBeenCalled();
+
+    const repeated = await Promise.all([
+      f.prepareWorkspace('primary', ['report.pdf']),
+      f.prepareWorkspace('primary', ['report.pdf']),
+    ]);
+    expect(repeated).toEqual([
+      expect.stringContaining('/mnt/data/'),
+      expect.stringContaining('/mnt/data/'),
+    ]);
+    await f.prepareWorkspace('primary', ['data.csv']);
+    expect(f.getDownloadStream.mock.calls.map(([, path]) => path)).toEqual([
+      '/storage/report.pdf',
+      '/storage/data.csv',
+    ]);
     expect(f.ensure).toHaveBeenCalledTimes(1);
-    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect(f.preparation.agent.tools).toHaveLength(1);
+    f.getFiles.mockResolvedValue([]);
+    await expect(f.prepareWorkspace('primary', ['draft.docx'])).resolves.toContain('unavailable');
+    expect(f.getDownloadStream).toHaveBeenCalledTimes(2);
   });
 
   it('performs no storage or provider work when native Code Interpreter is disabled', async () => {
@@ -310,10 +384,12 @@ describe('native OpenAI resource wiring', () => {
     expect(agent.toolDefinitions.map(({ name }) => name)).toEqual([
       SEARCH_COMMONS_IMAGES_TOOL_NAME,
       IMPORT_COMMONS_IMAGE_TOOL_NAME,
+      'prepare_workspace',
     ]);
     expect([...agent.toolRegistry.keys()]).toEqual([
       SEARCH_COMMONS_IMAGES_TOOL_NAME,
       IMPORT_COMMONS_IMAGE_TOOL_NAME,
+      'prepare_workspace',
     ]);
     expect(
       f.resources.loadTools(

@@ -11,13 +11,16 @@ import {
   FileSources,
   imageExtRegex,
   inferMimeType,
+  mergeFileConfig,
   megabyte,
 } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData, OpenAIClientOptions } from '@librechat/agents';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { SaveBufferFn } from '~/storage/types';
 import type { RetentionExpiry } from './retention';
+import type { StoredUploadRef } from './orphan';
 import type { ServerRequest } from '~/types';
+import { createRecordExists, withStoredUploadCleanup } from './orphan';
 import { getConfiguredFileSizeLimit } from './encode/utils';
 import { getStorageMetadata } from '~/storage/metadata';
 
@@ -54,10 +57,16 @@ interface OpenAIFileHandlerOptions {
   req: ServerRequest;
   handler: EventHandler;
   imageSource?: string;
-  getStrategyFunctions: (source: string) => { saveBuffer?: SaveBufferFn };
+  getStrategyFunctions: (source: string) => {
+    saveBuffer?: SaveBufferFn;
+    deleteFile?: (req: never, file: StoredUploadRef) => Promise<unknown>;
+  };
   createFile: (file: Partial<IMongoFile>, disableTTL?: boolean) => Promise<IMongoFile | null>;
+  findFileById: (fileId: string) => Promise<unknown>;
+  enqueueStoredUploadCleanup?: (stored: StoredUploadRef, error: unknown) => Promise<void>;
   getRetentionExpiry: (req: ServerRequest) => Promise<RetentionExpiry>;
   onFile: (file: IMongoFile) => void | Promise<void>;
+  now?: () => number;
 }
 
 async function getImageMetadata(
@@ -79,7 +88,11 @@ async function getImageMetadata(
 }
 
 /** Read incrementally so missing or incorrect Content-Length cannot bypass the file limit. */
-async function readFileContent(response: Response, limit: number): Promise<Buffer> {
+async function readFileContent(
+  response: Response,
+  limit: number,
+  onBytes: (bytes: number) => void,
+): Promise<Buffer> {
   if (!response.body) {
     throw new Error('OpenAI returned an empty file response');
   }
@@ -96,6 +109,7 @@ async function readFileContent(response: Response, limit: number): Promise<Buffe
         return Buffer.concat(chunks, bytes);
       }
       bytes += value.byteLength;
+      onBytes(value.byteLength);
       if (bytes > limit) {
         throw new Error('OpenAI output file exceeds the configured size limit');
       }
@@ -447,11 +461,29 @@ export function createOpenAIFileHandler({
   imageSource,
   onFile,
   createFile,
+  findFileById,
+  enqueueStoredUploadCleanup,
   getStrategyFunctions,
   getRetentionExpiry,
+  now = Date.now,
 }: OpenAIFileHandlerOptions): EventHandler {
   const processed = new Set<string>();
   const user = req.user;
+  const outputConfig = mergeFileConfig(req.config?.fileConfig).codeInterpreterOutput;
+  if (
+    outputConfig?.fileLimit == null ||
+    outputConfig.totalSizeLimit == null ||
+    outputConfig.transferTimeoutMs == null
+  ) {
+    throw new Error('Missing Code Interpreter output limits');
+  }
+  const outputFileLimit = outputConfig.fileLimit;
+  const outputTotalSizeLimit = outputConfig.totalSizeLimit;
+  const outputTransferTimeoutMs = outputConfig.transferTimeoutMs;
+  let attemptedFiles = 0;
+  let transferredBytes = 0;
+  let transferTimeMs = 0;
+  let transferTail = Promise.resolve();
   return {
     async handle(event, data, metadata, graph) {
       await handler.handle(event, data, metadata, graph);
@@ -476,90 +508,142 @@ export function createOpenAIFileHandler({
       if (!citations.length) {
         return;
       }
-      const context = graph.getAgentContext(metadata);
-      if (context.provider !== Providers.OPENAI && context.provider !== Providers.AZURE) {
-        return;
-      }
-      const options = context.clientOptions as OpenAIClientOptions | undefined;
-      if (options?.useResponsesApi !== true || options.apiKey == null) {
-        return;
-      }
-      const client = new CustomOpenAIClient({
-        ...options.configuration,
-        apiKey: options.apiKey,
-        timeout: 30_000,
-        maxRetries: 1,
-      });
-      const defaultSource = req.config?.fileStrategy ?? FileSources.local;
-      const provider = context.provider === Providers.AZURE ? Providers.AZURE : Providers.OPENAI;
-      const limit = getConfiguredFileSizeLimit(req, { provider }) ?? 20 * megabyte;
-      for (const citation of citations) {
-        const key = `${metadata.run_id}:${citation.container_id}:${citation.file_id}`;
-        if (processed.has(key)) {
-          continue;
+      const operation = transferTail.then(async () => {
+        const context = graph.getAgentContext(metadata);
+        if (context.provider !== Providers.OPENAI && context.provider !== Providers.AZURE) {
+          return;
         }
-        processed.add(key);
-        try {
-          const timeout = AbortSignal.timeout(30_000);
-          const response = await client.containers.files.content.retrieve(
-            citation.file_id,
-            { container_id: citation.container_id },
-            { signal: graph.signal ? AbortSignal.any([graph.signal, timeout]) : timeout },
-          );
-          const buffer = await readFileContent(response, limit);
-          const filename = path.posix.basename(citation.filename.replace(/\\/g, '/'));
-          const file_id = randomUUID();
-          const image = await getImageMetadata(buffer, filename);
-          const source = image ? (imageSource ?? defaultSource) : defaultSource;
-          const { saveBuffer } = getStrategyFunctions(source);
-          if (!saveBuffer) {
-            throw new Error(`File storage is unavailable for strategy ${source}`);
+        const options = context.clientOptions as OpenAIClientOptions | undefined;
+        if (options?.useResponsesApi !== true || options.apiKey == null) {
+          return;
+        }
+        const client = new CustomOpenAIClient({
+          ...options.configuration,
+          apiKey: options.apiKey,
+          timeout: 30_000,
+          maxRetries: 1,
+        });
+        const defaultSource = req.config?.fileStrategy ?? FileSources.local;
+        const provider = context.provider === Providers.AZURE ? Providers.AZURE : Providers.OPENAI;
+        const limit = getConfiguredFileSizeLimit(req, { provider }) ?? 20 * megabyte;
+        for (const citation of citations) {
+          if (
+            attemptedFiles >= outputFileLimit ||
+            transferredBytes >= outputTotalSizeLimit ||
+            transferTimeMs >= outputTransferTimeoutMs
+          ) {
+            logger.warn('[OpenAI Code Interpreter] Output transfer budget exhausted', {
+              attemptedFiles,
+              transferredBytes,
+              transferTimeMs,
+            });
+            break;
           }
-          const type = image?.type ?? (inferMimeType(filename, '') || 'application/octet-stream');
-          const extension = image
-            ? `.${type.slice('image/'.length)}`
-            : path
-                .extname(filename)
-                .replace(/[^.a-zA-Z0-9]/g, '')
-                .slice(0, 16);
-          const filepath = await saveBuffer({
-            userId: user.id,
-            tenantId: user.tenantId,
-            buffer,
-            fileName: `${file_id}${extension}`,
-            basePath: image ? 'images' : 'uploads',
-          });
-          const file = await createFile(
-            {
-              file_id,
-              filename,
-              filepath,
-              type,
-              ...(image && { width: image.width, height: image.height }),
-              source,
-              bytes: buffer.length,
-              user: new Types.ObjectId(user.id),
+          const key = `${metadata.run_id}:${citation.container_id}:${citation.file_id}`;
+          if (processed.has(key)) {
+            continue;
+          }
+          const remainingBytes = outputTotalSizeLimit - transferredBytes;
+          const remainingTimeMs = outputTransferTimeoutMs - transferTimeMs;
+          if (remainingBytes <= 0 || remainingTimeMs <= 0) {
+            break;
+          }
+          attemptedFiles += 1;
+          processed.add(key);
+          const transferStartedAt = now();
+          try {
+            const timeout = AbortSignal.timeout(Math.max(1, Math.min(30_000, remainingTimeMs)));
+            const response = await client.containers.files.content.retrieve(
+              citation.file_id,
+              { container_id: citation.container_id },
+              { signal: graph.signal ? AbortSignal.any([graph.signal, timeout]) : timeout },
+            );
+            const buffer = await readFileContent(
+              response,
+              Math.min(limit, remainingBytes),
+              (bytes) => {
+                transferredBytes += bytes;
+              },
+            );
+            const filename = path.posix.basename(citation.filename.replace(/\\/g, '/'));
+            const file_id = randomUUID();
+            const image = await getImageMetadata(buffer, filename);
+            const source = image ? (imageSource ?? defaultSource) : defaultSource;
+            const { saveBuffer } = getStrategyFunctions(source);
+            if (!saveBuffer) {
+              throw new Error(`File storage is unavailable for strategy ${source}`);
+            }
+            const type = image?.type ?? (inferMimeType(filename, '') || 'application/octet-stream');
+            const extension = image
+              ? `.${type.slice('image/'.length)}`
+              : path
+                  .extname(filename)
+                  .replace(/[^.a-zA-Z0-9]/g, '')
+                  .slice(0, 16);
+            const filepath = await saveBuffer({
+              userId: user.id,
               tenantId: user.tenantId,
-              object: 'file',
-              context: FileContext.code_interpreter,
-              usage: 1,
-              messageId: typeof metadata.run_id === 'string' ? metadata.run_id : undefined,
-              conversationId:
-                typeof metadata.thread_id === 'string' ? metadata.thread_id : undefined,
-              ...getStorageMetadata({ filepath, source }),
-              ...(await getRetentionExpiry(req)),
-            },
-            true,
-          );
-          if (!file) {
-            throw new Error('Unable to persist OpenAI output file');
+              buffer,
+              fileName: `${file_id}${extension}`,
+              basePath: image ? 'images' : 'uploads',
+            });
+            const storageMetadata = getStorageMetadata({ filepath, source });
+            const stored: StoredUploadRef = { file_id, filepath, source, ...storageMetadata };
+            const file = await withStoredUploadCleanup(
+              {
+                stored,
+                req,
+                logger,
+                trackWrite: true,
+                recordExists: createRecordExists(findFileById),
+                resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
+                onCleanupFailure: enqueueStoredUploadCleanup,
+              },
+              async (beginWrite) => {
+                const retentionExpiry = await getRetentionExpiry(req);
+                beginWrite();
+                const created = await createFile(
+                  {
+                    file_id,
+                    filename,
+                    filepath,
+                    type,
+                    ...(image && { width: image.width, height: image.height }),
+                    source,
+                    bytes: buffer.length,
+                    user: new Types.ObjectId(user.id),
+                    tenantId: user.tenantId,
+                    object: 'file',
+                    context: FileContext.code_interpreter,
+                    usage: 1,
+                    messageId: typeof metadata.run_id === 'string' ? metadata.run_id : undefined,
+                    conversationId:
+                      typeof metadata.thread_id === 'string' ? metadata.thread_id : undefined,
+                    ...storageMetadata,
+                    ...retentionExpiry,
+                  },
+                  true,
+                );
+                if (!created) {
+                  throw new Error('Unable to persist OpenAI output file');
+                }
+                return created;
+              },
+            );
+            await onFile(file);
+          } catch (error) {
+            processed.delete(key);
+            logger.error('[OpenAI Code Interpreter] Failed to save output file', error);
+          } finally {
+            transferTimeMs += Math.max(0, now() - transferStartedAt);
           }
-          await onFile(file);
-        } catch (error) {
-          processed.delete(key);
-          logger.error('[OpenAI Code Interpreter] Failed to save output file', error);
         }
-      }
+      });
+      transferTail = operation.then(
+        () => undefined,
+        () => undefined,
+      );
+      await operation;
     },
   };
 }

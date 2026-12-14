@@ -31,6 +31,7 @@ const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   sanitizeFilename,
   isMissingStorageError,
+  getSafeErrorMetadata,
   withFileDeletion,
   createDeleteFileWithSecondaryStorage,
   finalizeFileDeletion,
@@ -53,6 +54,8 @@ const {
   drainExpiredFiles: drainExpiredFilesWithDeps,
   createRecordExists,
   createStoredUploadDelete,
+  drainStoredUploadCleanup,
+  deleteUnrecordedUpload,
   withStoredUploadCleanup,
   resolveStoredUploadTarget,
   startExpiredFileSweep: startExpiredFileSweepWithDeps,
@@ -347,11 +350,63 @@ function expiredFileSweepDependencies() {
   };
 }
 
+function storedUploadCleanupDependencies({ appConfig, loadAppConfig }) {
+  return {
+    claimStoredUploadCleanup: db.claimStoredUploadCleanup,
+    acknowledgeStoredUploadCleanup: db.acknowledgeStoredUploadCleanup,
+    deferStoredUploadCleanup: db.deferStoredUploadCleanup,
+    recordExists: async (job) => (await db.findFileById(job.recordId ?? job.file_id)) != null,
+    deleteStoredUpload: async (job) => {
+      appConfig ??= await loadAppConfig?.();
+      return deleteUnrecordedUpload(
+        job,
+        appConfig,
+        (source) => getStrategyFunctions(source).deleteFile,
+      );
+    },
+    isMissingStorageError,
+    logger,
+  };
+}
+
+async function sweepStoredUploadCleanup(options = {}) {
+  return drainStoredUploadCleanup({}, storedUploadCleanupDependencies(options));
+}
+
+async function retryStoredUploadCleanupBeforeRetention(options) {
+  if (options.preview === true) return;
+  try {
+    await sweepStoredUploadCleanup(options);
+  } catch (error) {
+    logger.error(
+      '[storedUploadCleanup] Retry sweep failed before retention',
+      getSafeErrorMetadata(error),
+    );
+  }
+}
+
+async function enqueueStoredUploadCleanup(ref, cleanupError) {
+  try {
+    await db.enqueueStoredUploadCleanup(ref);
+    logger.warn('[storedUploadCleanup] Queued failed upload rollback', {
+      ...getSafeErrorMetadata(cleanupError),
+    });
+  } catch (error) {
+    logger.error(
+      '[storedUploadCleanup] Failed to persist upload rollback',
+      getSafeErrorMetadata(error),
+    );
+    throw error;
+  }
+}
+
 async function sweepExpiredFiles(options = {}) {
+  await retryStoredUploadCleanupBeforeRetention(options);
   return sweepExpiredFilesWithDeps(options, expiredFileSweepDependencies());
 }
 
 async function drainExpiredFiles(options = {}) {
+  await retryStoredUploadCleanupBeforeRetention(options);
   return drainExpiredFilesWithDeps(options, expiredFileSweepDependencies());
 }
 
@@ -436,6 +491,7 @@ const processFileURL = async ({
        * request may not carry. */
       req: req ?? { user: { id: userId, tenantId } },
       logger,
+      onCleanupFailure: enqueueStoredUploadCleanup,
       recordExists: fileRecordExists,
       resolveDeleteFile: () => getStrategyFunctions(fileStrategy).deleteFile,
       stored: {
@@ -525,6 +581,7 @@ const processImageFile = async ({ req, res, metadata, returnFile = false, sseStr
   const storedCleanup = {
     req,
     logger,
+    onCleanupFailure: enqueueStoredUploadCleanup,
     recordExists: fileRecordExists,
     resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
     stored: { file_id, filepath, source, storageKey, storageRegion },
@@ -611,6 +668,7 @@ const uploadImageBuffer = async ({ req, context, metadata = {}, resize = true })
   const storedCleanup = {
     req,
     logger,
+    onCleanupFailure: enqueueStoredUploadCleanup,
     recordExists: fileRecordExists,
     resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
     stored: { file_id, filepath, source, ...storageMetadata },
@@ -745,6 +803,7 @@ const processFileUpload = async ({ req, res, metadata, sseStream, openai: provid
   const storedCleanup = {
     req,
     logger,
+    onCleanupFailure: target ? enqueueStoredUploadCleanup : undefined,
     recordExists: fileRecordExists,
     resolveDeleteFile: () => target && getStrategyFunctions(target.source).deleteFile,
     stored: target?.stored ?? { file_id: id ?? file_id, filepath, source },
@@ -1049,6 +1108,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       const storedCleanup = {
         req,
         logger,
+        onCleanupFailure: enqueueStoredUploadCleanup,
         recordExists: fileRecordExists,
         resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
         stored: {
@@ -1287,6 +1347,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         req,
         logger,
         trackWrite: true,
+        onCleanupFailure: enqueueStoredUploadCleanup,
         recordExists: fileRecordExists,
         resolveDeleteFile: () => resolveUploadDeleteFile(source),
         stored: {
@@ -1440,6 +1501,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   const storedCleanup = {
     req,
     logger,
+    onCleanupFailure: enqueueStoredUploadCleanup,
     recordExists: fileRecordExists,
     resolveDeleteFile: () => resolveUploadDeleteFile(source),
     stored: { file_id, filepath, source, embedded, metadata: fileInfoMetadata, ...storageMetadata },
@@ -1755,6 +1817,7 @@ async function saveBase64Image(
   const storedCleanup = {
     req,
     logger,
+    onCleanupFailure: enqueueStoredUploadCleanup,
     recordExists: fileRecordExists,
     resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
     stored: { file_id, filepath, source, ...storageMetadata },
@@ -1897,6 +1960,8 @@ module.exports = {
   sweepExpiredFiles,
   drainExpiredFiles,
   startExpiredFileSweep,
+  sweepStoredUploadCleanup,
+  enqueueStoredUploadCleanup,
   processFileUpload,
   processDeleteRequest,
   processAgentFileUpload,

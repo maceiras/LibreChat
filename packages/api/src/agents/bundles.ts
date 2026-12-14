@@ -64,6 +64,60 @@ interface RemoteArchive {
   path: string;
 }
 
+function codeEnvRefIdentity(
+  ref: SkillFileRecord['codeEnvRef'],
+): Array<string | number | null> | null {
+  if (!ref) return null;
+  return [
+    ref.kind,
+    ref.id,
+    ref.storage_session_id,
+    ref.file_id,
+    ref.executionProfile ?? null,
+    ref.executionRouteKey ?? null,
+    ref.provisionedAt ?? null,
+    ref.sandboxFilename ?? null,
+    'version' in ref ? ref.version : null,
+  ];
+}
+
+function bundlePreparationKey(
+  skill: PrimeSkillFilesParams['skill'],
+  skillFiles: SkillFileRecord[],
+  req: ServerRequest,
+  containerId: string,
+): string {
+  const files = skillFiles
+    .map((file) =>
+      JSON.stringify([
+        file.relativePath,
+        file.filename,
+        file.filepath,
+        file.source,
+        file.bytes,
+        codeEnvRefIdentity(file.codeEnvRef),
+        Object.entries(file.codeEnvRefs ?? {})
+          .sort(([left], [right]) => comparePaths(left, right))
+          .map(([route, ref]) => [route, codeEnvRefIdentity(ref)]),
+      ]),
+    )
+    .sort(comparePaths);
+  return sha256(
+    JSON.stringify([
+      containerId,
+      req.user?.id ?? null,
+      req.user?.tenantId ?? null,
+      req.body?.conversationId ?? null,
+      req.body?.agentId ?? null,
+      skill._id.toString(),
+      skill.name,
+      skill.version,
+      skill.body,
+      files,
+    ]),
+  );
+}
+
 function comparePaths(left: string, right: string): number {
   return Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
 }
@@ -304,7 +358,31 @@ export function createOpenAISkillResourcePrimer({
   }
   const cache = new Map<string, OpenAISkillResourcePrime>();
   const pending = new Map<string, Promise<OpenAISkillResourcePrime>>();
+  const pendingBundles = new Map<string, Promise<SkillBundle>>();
   const transfer = { client, containerId, signal };
+
+  const prepareBundle = (
+    skill: PrimeSkillFilesParams['skill'],
+    skillFiles: SkillFileRecord[],
+  ): Promise<SkillBundle> => {
+    const preparationKey = bundlePreparationKey(skill, skillFiles, req, containerId);
+    const active = pendingBundles.get(preparationKey);
+    if (active) return active;
+    const operation = buildBundle(
+      skill,
+      skillFiles,
+      req,
+      getStrategyFunctions,
+      maxBundleBytes,
+      signal,
+    ).finally(() => {
+      if (pendingBundles.get(preparationKey) === operation) {
+        pendingBundles.delete(preparationKey);
+      }
+    });
+    pendingBundles.set(preparationKey, operation);
+    return operation;
+  };
 
   const withRetry = async <T>(operation: () => Promise<T>): Promise<T> => {
     let lastError: unknown;
@@ -338,14 +416,7 @@ export function createOpenAISkillResourcePrimer({
 
   return {
     async ensureSkill(skill, skillFiles) {
-      const bundle = await buildBundle(
-        skill,
-        skillFiles,
-        req,
-        getStrategyFunctions,
-        maxBundleBytes,
-        signal,
-      );
+      const bundle = await prepareBundle(skill, skillFiles);
       const cacheKey = `${containerId}:${bundle.bundleDigest}:${bundle.archiveSha256}`;
       const active = pending.get(cacheKey);
       if (active) return active;

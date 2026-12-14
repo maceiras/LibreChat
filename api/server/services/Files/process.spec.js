@@ -174,7 +174,7 @@ jest.mock('@librechat/api', () => {
         await Promise.all(deleters.map((deleteFile) => deleteFile?.(req, file)));
       },
     withStoredUploadCleanup: async (
-      { stored, resolveDeleteFile, recordExists, req, trackWrite },
+      { stored, resolveDeleteFile, recordExists, req, trackWrite, onCleanupFailure },
       next,
     ) => {
       let writeBegun = trackWrite !== true;
@@ -183,12 +183,25 @@ jest.mock('@librechat/api', () => {
           writeBegun = true;
         });
       } catch (error) {
+        const cleanupRef = {
+          user: req.user?.id,
+          tenantId: req.user?.tenantId,
+          ...stored,
+          embeddingOwnersComplete: true,
+          unrecordedUpload: true,
+        };
         try {
           if (!writeBegun || !(await recordExists(stored))) {
-            await resolveDeleteFile()?.(req, stored);
+            const deleteFile = resolveDeleteFile();
+            if (!deleteFile) throw new Error('No delete strategy');
+            await deleteFile(req, cleanupRef);
           }
-        } catch {
-          /* the helper logs cleanup failures; the original error wins */
+        } catch (cleanupError) {
+          try {
+            await onCleanupFailure?.(cleanupRef, cleanupError);
+          } catch {
+            /* the helper logs queue failures; the original error wins */
+          }
         }
         throw error;
       }
@@ -217,6 +230,14 @@ jest.mock('@librechat/api', () => {
       return getRetentionExpiry(req);
     }),
     sweepExpiredFiles: jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 }),
+    deleteUnrecordedUpload: jest.fn(),
+    drainStoredUploadCleanup: jest.fn().mockResolvedValue({
+      claimed: 0,
+      deleted: 0,
+      tracked: 0,
+      failed: 0,
+      leaseLost: 0,
+    }),
     startExpiredFileSweep: jest.fn().mockReturnValue('sweep-interval'),
     isLeader: jest.fn().mockResolvedValue(true),
   };
@@ -255,6 +276,10 @@ jest.mock('~/models', () => ({
   getAgent: jest.fn().mockResolvedValue(null),
   incrementFileDeletionAttempts: jest.fn(),
   deferExpiredFile: jest.fn(),
+  claimStoredUploadCleanup: jest.fn(),
+  acknowledgeStoredUploadCleanup: jest.fn(),
+  deferStoredUploadCleanup: jest.fn(),
+  enqueueStoredUploadCleanup: jest.fn(),
   addAgentResourceFile: jest.fn().mockResolvedValue({}),
   removeAgentResourceFiles: jest.fn(),
   removeAgentResourceFilesFromAllAgents: jest.fn(),
@@ -302,6 +327,8 @@ const {
   getRetentionExpiry,
   getAgentFileRetentionExpiry,
   sweepExpiredFiles: sweepExpiredFilesWithDeps,
+  drainStoredUploadCleanup,
+  deleteUnrecordedUpload,
   startExpiredFileSweep: startExpiredFileSweepWithDeps,
 } = require('@librechat/api');
 const {
@@ -328,6 +355,8 @@ const {
   uploadImageBuffer,
   retrieveAndProcessFile,
   sweepExpiredFiles,
+  sweepStoredUploadCleanup,
+  enqueueStoredUploadCleanup,
   startExpiredFileSweep,
   filterFile,
 } = require('./process');
@@ -3270,6 +3299,14 @@ describe('sweepExpiredFiles', () => {
 
     const result = await sweepExpiredFiles(options);
 
+    expect(drainStoredUploadCleanup).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        claimStoredUploadCleanup: db.claimStoredUploadCleanup,
+        acknowledgeStoredUploadCleanup: db.acknowledgeStoredUploadCleanup,
+        deferStoredUploadCleanup: db.deferStoredUploadCleanup,
+      }),
+    );
     expect(sweepExpiredFilesWithDeps).toHaveBeenCalledWith(
       options,
       expect.objectContaining({
@@ -3285,6 +3322,74 @@ describe('sweepExpiredFiles', () => {
       }),
     );
     expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0 });
+  });
+
+  it('keeps retention running when orphan retry claiming is unavailable', async () => {
+    const options = { limit: 1 };
+    drainStoredUploadCleanup.mockRejectedValueOnce(new Error('cleanup database unavailable'));
+    sweepExpiredFilesWithDeps.mockResolvedValueOnce({ scanned: 1, deleted: 1, failed: 0 });
+
+    await expect(sweepExpiredFiles(options)).resolves.toEqual({
+      scanned: 1,
+      deleted: 1,
+      failed: 0,
+    });
+    expect(sweepExpiredFilesWithDeps).toHaveBeenCalledWith(options, expect.any(Object));
+  });
+
+  it('does not mutate the orphan retry queue during a retention preview', async () => {
+    const options = { preview: true };
+    sweepExpiredFilesWithDeps.mockResolvedValueOnce({ scanned: 0, deleted: 0, failed: 0 });
+
+    await sweepExpiredFiles(options);
+
+    expect(drainStoredUploadCleanup).not.toHaveBeenCalled();
+    expect(sweepExpiredFilesWithDeps).toHaveBeenCalledWith(options, expect.any(Object));
+  });
+});
+
+describe('stored upload cleanup wiring', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('delegates retry draining with storage and database dependencies', async () => {
+    const summary = { claimed: 1, deleted: 1, tracked: 0, failed: 0, leaseLost: 0 };
+    drainStoredUploadCleanup.mockResolvedValueOnce(summary);
+
+    await expect(sweepStoredUploadCleanup()).resolves.toEqual(summary);
+    expect(drainStoredUploadCleanup).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        recordExists: expect.any(Function),
+        deleteStoredUpload: expect.any(Function),
+      }),
+    );
+  });
+
+  it('passes the configured storage paths to deletion on a background retry', async () => {
+    const appConfig = { paths: { uploads: '/tmp/retry-uploads', publicPath: '/tmp/retry-public' } };
+    const job = { source: 'local', user: 'u1', tenantId: 'tenant-1' };
+    await sweepExpiredFiles({ appConfig });
+    const [, deps] = drainStoredUploadCleanup.mock.calls[0];
+    await deps.deleteStoredUpload(job);
+    expect(deleteUnrecordedUpload).toHaveBeenCalledWith(job, appConfig, expect.any(Function));
+  });
+
+  it('persists immediate rollback failures for a later retry', async () => {
+    const ref = {
+      file_id: 'orphan-1',
+      filepath: '/uploads/u1/orphan-1.csv',
+      source: 'local',
+      user: 'u1',
+      tenantId: 'tenant-1',
+      unrecordedUpload: true,
+    };
+    db.enqueueStoredUploadCleanup.mockResolvedValueOnce(ref);
+
+    await enqueueStoredUploadCleanup(ref, new Error('storage unavailable'));
+
+    expect(db.enqueueStoredUploadCleanup).toHaveBeenCalledWith(ref);
   });
 });
 
@@ -3896,6 +4001,36 @@ describe('stored upload cleanup across storage-before-record paths', () => {
     ).rejects.toThrow('db down');
 
     expectStoredObjectDeleted(req, { storageKey: storedFile.storageKey });
+  });
+
+  it('journals a stored object when immediate rollback fails', async () => {
+    const cleanupError = new Error('storage unavailable');
+    deleteFile.mockRejectedValueOnce(cleanupError);
+    const saveURL = jest.fn().mockResolvedValue({ ...storedFile, type: 'image/png' });
+    getStrategyFunctions.mockReturnValue({ saveURL, getFileURL: jest.fn(), deleteFile });
+    const req = makeReq();
+
+    await expect(
+      processFileURL({
+        req,
+        fileStrategy: FileSources.s3,
+        userId: 'user-123',
+        URL: 'https://example.com/image.png',
+        fileName: 'image.png',
+        basePath: 'images',
+        context: FileContext.image_generation,
+        tenantId: 'tenant-a',
+      }),
+    ).rejects.toThrow('db down');
+
+    expect(db.enqueueStoredUploadCleanup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filepath: storedFile.filepath,
+        user: 'user-123',
+        tenantId: 'tenant-a',
+        unrecordedUpload: true,
+      }),
+    );
   });
 
   it('deletes the object for a URL upload that was given no request', async () => {

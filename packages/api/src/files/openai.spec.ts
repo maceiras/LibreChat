@@ -25,6 +25,20 @@ const metadata = {
   langgraph_node: 'agent=agent',
 };
 
+type SetupOptions = {
+  limit?: number;
+  status?: number;
+  provider?: Providers;
+  useResponsesApi?: boolean;
+  imageSource?: FileSources;
+  codeInterpreterOutput?: {
+    fileLimit: number;
+    totalSizeLimit: number;
+    transferTimeoutMs: number;
+  };
+  now?: () => number;
+};
+
 describe('Responses container files', () => {
   let directory: string;
   beforeEach(async () => {
@@ -40,7 +54,9 @@ describe('Responses container files', () => {
     provider = Providers.OPENAI,
     useResponsesApi = true,
     imageSource = FileSources.local,
-  } = {}) {
+    codeInterpreterOutput,
+    now,
+  }: SetupOptions = {}) {
     const fetch = jest.fn(
       async (_url: string | URL | Request, _init?: RequestInit) =>
         new Response('a,b\n1,2\n', { status }),
@@ -70,7 +86,10 @@ describe('Responses container files', () => {
         config: {},
         imageOutputType: 'png',
         fileStrategy: FileSources.local,
-        fileConfig: { endpoints: { openAI: { fileSizeLimit: limit } } },
+        fileConfig: {
+          endpoints: { openAI: { fileSizeLimit: limit } },
+          ...(codeInterpreterOutput && { codeInterpreterOutput }),
+        },
       } as NonNullable<ServerRequest['config']>,
     } as ServerRequest;
     const saveBuffer = jest.fn(async ({ buffer, fileName }: SaveBufferParams) => {
@@ -83,18 +102,26 @@ describe('Responses container files', () => {
       await document.validate();
       return document.toObject();
     });
+    const findFileById = jest.fn(async (): Promise<unknown> => null);
+    const deleteFile = jest.fn(async (_req, stored) => {
+      await rm(stored.filepath, { force: true });
+    });
+    const enqueueStoredUploadCleanup = jest.fn(async () => undefined);
     const onFile = jest.fn();
     const previousHandler = { handle: jest.fn() };
     const expiredAt = new Date('2026-10-01');
-    const getStrategyFunctions = jest.fn((_source: string) => ({ saveBuffer }));
+    const getStrategyFunctions = jest.fn((_source: string) => ({ saveBuffer, deleteFile }));
     const handler = createOpenAIFileHandler({
       req,
       imageSource,
       handler: previousHandler,
       createFile,
+      findFileById,
+      enqueueStoredUploadCleanup,
       onFile,
       getStrategyFunctions,
       getRetentionExpiry: async () => ({ expiredAt }),
+      now,
     });
     const output = new AIMessageChunk({
       content: [
@@ -113,6 +140,9 @@ describe('Responses container files', () => {
       output,
       invoke,
       createFile,
+      findFileById,
+      deleteFile,
+      enqueueStoredUploadCleanup,
       onFile,
       saveBuffer,
       getStrategyFunctions,
@@ -151,6 +181,74 @@ describe('Responses container files', () => {
     expect(String(file.user)).toBe('507f1f77bcf86cd799439011');
     expect(file.file_id).not.toBe(citation.file_id);
     expect(await readFile(file.filepath, 'utf8')).toBe('a,b\n1,2\n');
+  });
+
+  it('deletes stored bytes when the metadata write fails without committing', async () => {
+    const test = setup();
+    test.createFile.mockRejectedValueOnce(new Error('database unavailable'));
+
+    await expect(test.invoke()).resolves.toBeUndefined();
+
+    expect(test.findFileById).toHaveBeenCalledTimes(1);
+    expect(test.deleteFile).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        user: '507f1f77bcf86cd799439011',
+        tenantId: 'school',
+        unrecordedUpload: true,
+      }),
+    );
+    const filepath = test.saveBuffer.mock.results[0].value as Promise<string>;
+    await expect(readFile(await filepath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(test.enqueueStoredUploadCleanup).not.toHaveBeenCalled();
+  });
+
+  it('keeps stored bytes when a rejected metadata write actually committed', async () => {
+    const test = setup();
+    test.createFile.mockRejectedValueOnce(new Error('response lost after commit'));
+    test.findFileById.mockResolvedValueOnce({ file_id: 'committed' });
+
+    await test.invoke();
+
+    expect(test.deleteFile).not.toHaveBeenCalled();
+    expect(test.enqueueStoredUploadCleanup).not.toHaveBeenCalled();
+  });
+
+  it('queues a retry when the record check cannot settle a rejected metadata write', async () => {
+    const test = setup();
+    const lookupError = new Error('database unavailable during verification');
+    test.createFile.mockRejectedValueOnce(new Error('database unavailable during insert'));
+    test.findFileById.mockRejectedValueOnce(lookupError);
+
+    await test.invoke();
+
+    expect(test.deleteFile).not.toHaveBeenCalled();
+    expect(test.enqueueStoredUploadCleanup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: '507f1f77bcf86cd799439011',
+        tenantId: 'school',
+        unrecordedUpload: true,
+      }),
+      lookupError,
+    );
+  });
+
+  it('queues a durable cleanup retry when immediate deletion fails', async () => {
+    const test = setup();
+    const cleanupError = new Error('storage unavailable');
+    test.createFile.mockRejectedValueOnce(new Error('database unavailable'));
+    test.deleteFile.mockRejectedValueOnce(cleanupError);
+
+    await test.invoke();
+
+    expect(test.enqueueStoredUploadCleanup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: '507f1f77bcf86cd799439011',
+        tenantId: 'school',
+        unrecordedUpload: true,
+      }),
+      cleanupError,
+    );
   });
 
   it.each(['png', 'jpeg', 'gif', 'webp'] as const)(
@@ -326,6 +424,115 @@ describe('Responses container files', () => {
       'My Report.json',
       'result.png',
     ]);
+  });
+
+  it.each([
+    ['file count', { fileLimit: 1, totalSizeLimit: 64, transferTimeoutMs: 120_000 }, undefined],
+    [
+      'aggregate bytes',
+      { fileLimit: 10, totalSizeLimit: 8 / (1024 * 1024), transferTimeoutMs: 120_000 },
+      undefined,
+    ],
+    [
+      'aggregate transfer time',
+      { fileLimit: 10, totalSizeLimit: 64, transferTimeoutMs: 50 },
+      jest.fn().mockReturnValueOnce(0).mockReturnValueOnce(100),
+    ],
+  ])('stops downloading after the per-turn %s budget is exhausted', async (_, config, now) => {
+    const test = setup({ codeInterpreterOutput: config, now });
+    test.output.content = [
+      {
+        type: 'text',
+        text: '[First](sandbox:/mnt/data/first.csv) [Second](sandbox:/mnt/data/second.csv)',
+        annotations: [
+          { ...citation, file_id: 'cfile_first', filename: '/mnt/data/first.csv' },
+          { ...citation, file_id: 'cfile_second', filename: '/mnt/data/second.csv' },
+        ],
+      },
+    ];
+
+    await test.invoke();
+
+    expect(test.fetch).toHaveBeenCalledTimes(1);
+    expect(test.onFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('serializes parallel outputs against one request-wide byte budget', async () => {
+    const test = setup({
+      codeInterpreterOutput: {
+        fileLimit: 10,
+        totalSizeLimit: 8 / (1024 * 1024),
+        transferTimeoutMs: 120_000,
+      },
+    });
+    let releaseFetch: (() => void) | undefined;
+    test.fetch.mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseFetch = () => resolve(new Response('a,b\n1,2\n'));
+        }),
+    );
+    const secondOutput = new AIMessageChunk({
+      content: [
+        {
+          type: 'text',
+          text: '[Second](sandbox:/mnt/data/second.csv)',
+          annotations: [{ ...citation, file_id: 'cfile_second', filename: '/mnt/data/second.csv' }],
+        },
+      ],
+    });
+
+    const first = test.invoke();
+    const second = test.handler.handle(
+      GraphEvents.CHAT_MODEL_END,
+      { output: secondOutput },
+      { ...metadata, run_id: 'response-message-2' },
+      test.graph,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(test.fetch).toHaveBeenCalledTimes(1);
+    releaseFetch?.();
+    await Promise.all([first, second]);
+    expect(test.fetch).toHaveBeenCalledTimes(1);
+    expect(test.onFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('charges streamed bytes from an oversized failed transfer to the aggregate budget', async () => {
+    const test = setup({
+      codeInterpreterOutput: {
+        fileLimit: 10,
+        totalSizeLimit: 10 / (1024 * 1024),
+        transferTimeoutMs: 120_000,
+      },
+    });
+    test.fetch.mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('12345678901'));
+              controller.close();
+            },
+          }),
+        ),
+    );
+    test.output.content = [
+      {
+        type: 'text',
+        text: '[First](sandbox:/mnt/data/first.csv) [Second](sandbox:/mnt/data/second.csv)',
+        annotations: [
+          { ...citation, file_id: 'cfile_first', filename: '/mnt/data/first.csv' },
+          { ...citation, file_id: 'cfile_second', filename: '/mnt/data/second.csv' },
+        ],
+      },
+    ];
+
+    await test.invoke();
+
+    expect(test.fetch).toHaveBeenCalledTimes(1);
+    expect(test.saveBuffer).not.toHaveBeenCalled();
+    expect(test.onFile).not.toHaveBeenCalled();
   });
 
   it('requires an unqualified citation basename to identify one linked path and one citation', async () => {

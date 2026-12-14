@@ -5,6 +5,19 @@ Current base: LibreChat `v0.8.9` (`d4e85d220`). Entries are listed newest first.
 Features are grouped by integration date, with commit references, behavior changes,
 and compatibility, limitations, and validation notes when available.
 
+## 2026-12-14
+
+- Expose `prepare_workspace` in managed OpenAI chats. Text replies and skill
+  instructions leave recent containers untouched. Load requested originals
+  by ID, label older copies and share concurrent skill bundle preparation.
+- Apply `fileConfig.codeInterpreterOutput` across generated files per turn
+  (10 files, 64 MiB and 120 seconds by default). Check for committed records
+  before rolling back failed uploads. Retry unresolved cases from MongoDB
+  during the file retention sweep.
+- Local tests covered a signed conversation during a simulated outage, selective
+  transfers, expired revisions, concurrent outputs and recovery after failed
+  metadata writes. Provider calls used test doubles.
+
 ## 2026-12-07
 
 - Load the deployment skill catalog without creating an OpenAI container. Acquire

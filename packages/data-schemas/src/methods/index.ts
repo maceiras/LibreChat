@@ -57,6 +57,8 @@ import { createRoleMethods, RoleConflictError, RoleDeletionError } from './role'
 import { createKeyMethods, type KeyMethods } from './key';
 import { createFileStorageMethods } from './fileStorage';
 import { createFileMethods } from './file';
+import { createStoredUploadCleanupMethods } from './fileCleanup';
+import type { StoredUploadCleanupMethods } from '~/types/fileCleanup';
 import { createFileReferenceMethods, type FileReferenceMethods } from './fileReference';
 export { createFileStorageMethods } from './fileStorage';
 /* Memories */
@@ -333,6 +335,7 @@ export type AllMethods = PermissionPrincipalStorage &
   RoleMethods &
   KeyMethods &
   FileMethods &
+  StoredUploadCleanupMethods &
   FileReferenceMethods &
   FileStorageMethods &
   MemoryMethods &
@@ -587,6 +590,7 @@ export function createMethods(
     ...roleMethods,
     ...createKeyMethods(mongoose),
     ...createFileMethods(mongoose),
+    ...createStoredUploadCleanupMethods(mongoose),
     ...createFileReferenceMethods(mongoose),
     ...createFileStorageMethods(mongoose),
     ...createMemoryMethods(mongoose),
@@ -664,6 +668,7 @@ export type {
   KeyMethods,
   MemoryMethods,
   FileMethods,
+  StoredUploadCleanupMethods,
   FileReferenceMethods,
   FileStorageMethods,
   FileOwnerScope,

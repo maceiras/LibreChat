@@ -1,6 +1,7 @@
 import { FileSources } from 'librechat-data-provider';
 
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isMissingStorageError } from './storage';
 
 export type StoredUploadRef = {
   file_id: string;
@@ -32,6 +33,8 @@ export type StoredUploadCleanup = {
    * earlier than that cannot have committed a record, so the lookup is skipped. */
   trackWrite?: boolean;
   logger: { error: (message: string, meta?: unknown) => void };
+  /** Persist an unrecorded object for a later cleanup retry when immediate deletion fails. */
+  onCleanupFailure?: (stored: StoredUploadRef, error: unknown) => Promise<void>;
 };
 
 /** A rejected write may have committed, so cleanup only removes an object no record points at. */
@@ -46,7 +49,15 @@ export const createRecordExists =
  * The original failure is rethrown; a failed cleanup is logged and never replaces it.
  */
 export async function withStoredUploadCleanup<T>(
-  { stored, resolveDeleteFile, recordExists, req, logger, trackWrite }: StoredUploadCleanup,
+  {
+    stored,
+    resolveDeleteFile,
+    recordExists,
+    req,
+    logger,
+    trackWrite,
+    onCleanupFailure,
+  }: StoredUploadCleanup,
   next: (beginWrite: () => void) => Promise<T>,
 ): Promise<T> {
   let writeBegun = trackWrite !== true;
@@ -55,25 +66,40 @@ export async function withStoredUploadCleanup<T>(
       writeBegun = true;
     });
   } catch (error) {
+    /* Storage strategies validate ownership and tenant against the object key. The same
+     * reference is safe to journal when either the lookup or immediate delete is unavailable. */
+    const cleanupRef: StoredUploadRef = {
+      user: req.user?.id,
+      tenantId: req.user?.tenantId,
+      ...stored,
+      // This rollback describes only the current upload, not a legacy file record.
+      embeddingOwnersComplete: true,
+      unrecordedUpload: true,
+    };
     try {
       /* A rejected write can still have committed; deleting then would strand the record. */
       if (!writeBegun || !(await recordExists(stored))) {
-        /* Storage strategies validate ownership and tenant against the object key. */
-        const ref: StoredUploadRef = {
-          user: req.user?.id,
-          tenantId: req.user?.tenantId,
-          ...stored,
-          // This rollback describes only the current upload, not a legacy file record.
-          embeddingOwnersComplete: true,
-          unrecordedUpload: true,
-        };
-        await resolveDeleteFile()?.(req as never, ref);
+        const deleteFile = resolveDeleteFile();
+        if (!deleteFile) {
+          throw new Error(`No delete strategy is available for ${stored.source}`);
+        }
+        await deleteFile(req as never, cleanupRef);
       }
     } catch (cleanupError) {
       logger.error(
         '[withStoredUploadCleanup] Failed to delete stored upload',
         getSafeErrorMetadata(cleanupError),
       );
+      if (onCleanupFailure) {
+        try {
+          await onCleanupFailure(cleanupRef, cleanupError);
+        } catch (enqueueError) {
+          logger.error(
+            '[withStoredUploadCleanup] Failed to queue stored upload cleanup',
+            getSafeErrorMetadata(enqueueError),
+          );
+        }
+      }
     }
     throw error;
   }
@@ -112,10 +138,8 @@ export function resolveStoredUploadTarget({
 type DeleteStoredFile = (req: never, file: StoredUploadRef) => Promise<unknown>;
 
 /**
- * Builds the delete for an upload that has no file record yet. A record-driven delete retries
- * later, but here nothing does, so the primary object and each secondary copy it names (the
- * vector document, the code environment file) are attempted independently and the first
- * failure is rethrown once all have been tried.
+ * Attempt the primary object and each recorded secondary copy independently.
+ * A missing copy is already clean, but must never mask a failure in a different store.
  */
 export function createStoredUploadDelete({
   source,
@@ -135,13 +159,14 @@ export function createStoredUploadDelete({
     }
     const results = await Promise.allSettled(
       sources.map(async (destination) => {
-        // No record exists to retry this rollback. Attempt each store independently;
-        // the vector task owns erasure, not the primary strategy's inline RAG cleanup.
+        // The vector task handles erasure separately from the primary strategy.
         const ref =
           destination === source && source !== FileSources.vectordb && file.embedded === true
             ? { ...file, embedded: false }
             : file;
-        const result = await getDeleteFile(destination)?.(req, ref);
+        const remove = getDeleteFile(destination);
+        if (!remove) throw new Error(`No delete strategy is available for ${destination}`);
+        const result = await remove(req, ref);
         if (
           destination === FileSources.vectordb &&
           file.embedded === true &&
@@ -155,9 +180,9 @@ export function createStoredUploadDelete({
         return result;
       }),
     );
-    const failed = results.find((result) => result.status === 'rejected');
-    if (failed != null) {
-      throw (failed as PromiseRejectedResult).reason;
+    for (const result of results) {
+      if (result.status === 'rejected' && !isMissingStorageError(result.reason))
+        throw result.reason;
     }
   };
 }

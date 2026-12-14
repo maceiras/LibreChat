@@ -1,4 +1,9 @@
-import type { EventHandler, GenericTool, SubagentResolveContext } from '@librechat/agents';
+import type {
+  EventHandler,
+  GenericTool,
+  GraphTools,
+  SubagentResolveContext,
+} from '@librechat/agents';
 import type { AgentSubagentGraph, TMessage } from 'librechat-data-provider';
 import type { PrimeInvokedSkillsDeps } from './skillFiles';
 import type { ReusableOpenAIContainer } from './container';
@@ -19,6 +24,7 @@ export type OpenAILazyWorkspaceDescriptor = {
 /** Initialized run agent with the explicit, preloaded subagent graph used by createRun. */
 export type OpenAIWorkspaceAgent = Omit<InitializedAgent, 'tools'> & {
   tools: GenericTool[];
+  bindWorkspaceTools?: (tools: GraphTools) => void;
   subagentAgentConfigs?: OpenAIWorkspaceAgent[];
   /** Fully initialized members of saved agent teams. */
   subagentGraphConfigs?: OpenAIWorkspaceGraph[];
@@ -34,9 +40,11 @@ export interface PrepareOpenAIWorkspacesParams {
 }
 
 function detachedAgent(agent: OpenAIWorkspaceAgent): OpenAIWorkspaceAgent {
+  const tools = [...(agent.tools ?? [])];
+  agent.bindWorkspaceTools?.(tools);
   return {
     ...agent,
-    tools: [...(agent.tools ?? [])],
+    tools,
     ...(agent.subagentAgentConfigs !== undefined && { subagentAgentConfigs: [] }),
     ...(agent.subagentGraphConfigs !== undefined && {
       subagentGraphConfigs: agent.subagentGraphConfigs.map((graph) => ({
@@ -228,6 +236,7 @@ export async function prepareNativeOpenAIWorkspaces({
   ): Promise<ReusableOpenAIContainer<OpenAIWorkspaceAgent>> => {
     const prepared = await prepareOpenAIContainer(agent, {
       ...container,
+      deferReuse: resources != null,
       signal,
       history: agentHistory,
     });

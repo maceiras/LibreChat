@@ -67,6 +67,8 @@ interface ContainerOptions {
   claim: MessageMethods['claimOpenAIContainer'];
   signal: AbortSignal;
   now?: () => number;
+  /** The host controls workspace acquisition through prepare_workspace. */
+  deferReuse?: boolean;
 }
 
 interface ContainerAgent {
@@ -86,6 +88,7 @@ export interface ReusableOpenAIContainer<T extends ContainerAgent = InitializedA
   /** Bind a provider-created container observed for this agent during the run. */
   record: (id: string) => void;
   snapshot: () => OpenAIContainerSession | undefined;
+  wasReset?: () => boolean;
 }
 
 function containerName(conversationId: string): string {
@@ -139,6 +142,7 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
     claim,
     signal,
     now = Date.now,
+    deferReuse = false,
   }: ContainerOptions,
 ): Promise<ReusableOpenAIContainer<T>> {
   let current: OpenAIContainerSession | undefined;
@@ -173,10 +177,8 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
   if (!parsedTool.success) return unchanged;
   const apiKey = options.apiKey;
   /**
-   * Keep one request-private descriptor for the whole graph run. The provider can
-   * still create an automatic container on the first model step. Once either the
-   * host acquires a container or the provider reports one, mutating this stable
-   * object binds every subsequent model step without touching the saved agent.
+   * The host can withhold this request-private descriptor until ensure() has
+   * bound a concrete id. The saved agent always retains its auto descriptor.
    */
   const managedTool: {
     type: 'code_interpreter';
@@ -248,6 +250,49 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
     remember(id, now());
   };
 
+  let reset = false;
+  let checked = false;
+  const reuse = async () => {
+    if (checked) return;
+    for (let index = history.length - 1; index >= 0; index--) {
+      const message = history[index];
+      if (message.isCreatedByUser || message.conversationId !== conversationId) continue;
+      if (!deferReuse || message.metadata?.openAIContainer != null) reset = true;
+      const parsed = sessionSchema.safeParse(message.metadata?.openAIContainer);
+      if (!parsed.success) continue;
+      const prior = parsed.data;
+      const signature = sign(prior.id, prior.updatedAt, message.messageId);
+      if (
+        !timingSafeEqual(Buffer.from(prior.signature, 'hex'), Buffer.from(signature, 'hex')) ||
+        now() - prior.updatedAt >= idleTimeout ||
+        now() < prior.updatedAt ||
+        signal.aborted
+      ) {
+        break;
+      }
+      try {
+        const container = await client.containers.retrieve(prior.id, { signal });
+        if (container.status === 'running' || container.status === 'active') {
+          if (signal.aborted) break;
+          const claimed = await claim({
+            userId,
+            conversationId,
+            messageId: message.messageId,
+            signature: prior.signature,
+          });
+          if (!claimed) break;
+          remember(prior.id, now());
+          reset = false;
+        }
+      } catch (error) {
+        if (!(error instanceof CustomOpenAIClient.APIError) || error.status !== 404) throw error;
+      }
+      break;
+    }
+    checked = true;
+  };
+  if (!deferReuse) await reuse();
+
   let ensurePending: Promise<string | undefined> | undefined;
   const ensure = (): Promise<string | undefined> => {
     if (current) return Promise.resolve(current.id);
@@ -255,6 +300,8 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
     if (ensurePending) return ensurePending;
 
     ensurePending = (async () => {
+      if (!checked) await reuse();
+      if (signal.aborted || current) return currentId();
       const { memory_limit, file_ids } = parsedTool.data.container;
       const container = await client.containers.create(
         {
@@ -274,54 +321,20 @@ export async function prepareOpenAIContainer<T extends ContainerAgent>(
     return ensurePending;
   };
 
-  let reset = false;
-  for (let index = history.length - 1; index >= 0; index--) {
-    const message = history[index];
-    if (message.isCreatedByUser || message.conversationId !== conversationId) continue;
-    reset = true;
-    const parsed = sessionSchema.safeParse(message.metadata?.openAIContainer);
-    if (!parsed.success) continue;
-    const prior = parsed.data;
-    const signature = sign(prior.id, prior.updatedAt, message.messageId);
-    if (
-      !timingSafeEqual(Buffer.from(prior.signature, 'hex'), Buffer.from(signature, 'hex')) ||
-      now() - prior.updatedAt >= idleTimeout ||
-      now() < prior.updatedAt ||
-      signal.aborted
-    ) {
-      break;
-    }
-    try {
-      const container = await client.containers.retrieve(prior.id, { signal });
-      if (container.status === 'running' || container.status === 'active') {
-        if (signal.aborted) break;
-        const claimed = await claim({
-          userId,
-          conversationId,
-          messageId: message.messageId,
-          signature: prior.signature,
-        });
-        if (!claimed) break;
-        remember(prior.id, now());
-        reset = false;
-      }
-    } catch (error) {
-      if (!(error instanceof CustomOpenAIClient.APIError) || error.status !== 404) throw error;
-    }
-    break;
-  }
-
   return {
     agent: {
       ...agent,
       model_parameters: clientOptions,
       tools: tools.map((tool) => (tool === nativeTool ? managedTool : tool)),
-      ...(reset && {
-        additional_instructions: [agent.additional_instructions, resetInstructions]
-          .filter(Boolean)
-          .join('\n\n'),
-      }),
+      ...(reset
+        ? {
+            additional_instructions: [agent.additional_instructions, resetInstructions]
+              .filter(Boolean)
+              .join('\n\n'),
+          }
+        : {}),
     },
+    wasReset: () => reset,
     id: currentId,
     client: () => client,
     ensure,

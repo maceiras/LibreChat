@@ -113,7 +113,7 @@ function hasNativeInterpreter(tools: GraphTools | undefined): boolean {
   );
 }
 
-function registerDefinition(agent: CommonsToolAgent, definition: LCTool): void {
+export function registerWorkspaceDefinition(agent: CommonsToolAgent, definition: LCTool): void {
   const registry = agent.toolRegistry ?? new Map<string, LCTool>();
   registry.set(definition.name, definition);
   agent.toolRegistry = registry;
@@ -121,7 +121,7 @@ function registerDefinition(agent: CommonsToolAgent, definition: LCTool): void {
   agent.toolDefinitions = [...(agent.toolDefinitions ?? []), definition];
 }
 
-function hasDefinitionCollision(agent: CommonsToolAgent, definition: LCTool): boolean {
+export function hasWorkspaceCollision(agent: CommonsToolAgent, definition: LCTool): boolean {
   const registered = agent.toolRegistry?.get(definition.name);
   if (registered && registered !== definition) return true;
   const declared = agent.toolDefinitions?.find(({ name }) => name === definition.name);
@@ -152,8 +152,8 @@ export function prepareCommonsTools({
   if (!agent.activeSkillNames?.has(COMMONS_SKILL_NAME)) return;
   if (!hasNativeInterpreter(agent.tools)) return;
   if (
-    hasDefinitionCollision(agent, SEARCH_COMMONS_IMAGES_DEF) ||
-    hasDefinitionCollision(agent, IMPORT_COMMONS_IMAGE_DEF)
+    hasWorkspaceCollision(agent, SEARCH_COMMONS_IMAGES_DEF) ||
+    hasWorkspaceCollision(agent, IMPORT_COMMONS_IMAGE_DEF)
   ) {
     return;
   }
@@ -266,8 +266,8 @@ export function prepareCommonsTools({
     },
   });
 
-  registerDefinition(agent, SEARCH_COMMONS_IMAGES_DEF);
-  registerDefinition(agent, IMPORT_COMMONS_IMAGE_DEF);
+  registerWorkspaceDefinition(agent, SEARCH_COMMONS_IMAGES_DEF);
+  registerWorkspaceDefinition(agent, IMPORT_COMMONS_IMAGE_DEF);
   return {
     tools: new Map<string, DynamicStructuredTool>([
       [SEARCH_COMMONS_IMAGES_TOOL_NAME, searchTool],

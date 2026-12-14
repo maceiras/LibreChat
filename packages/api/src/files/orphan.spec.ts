@@ -129,11 +129,19 @@ describe('withStoredUploadCleanup', () => {
 
   it('keeps the stored object and logs when the record lookup itself fails', async () => {
     const deleteFile = jest.fn();
+    const onCleanupFailure = jest.fn().mockResolvedValue(undefined);
     recordExists.mockRejectedValue(new Error('db down'));
     const failure = new Error('createFile failed');
     await expect(
       withStoredUploadCleanup(
-        { stored, resolveDeleteFile: () => deleteFile, recordExists, req, logger },
+        {
+          stored,
+          resolveDeleteFile: () => deleteFile,
+          recordExists,
+          req,
+          logger,
+          onCleanupFailure,
+        },
         async () => {
           throw failure;
         },
@@ -141,6 +149,10 @@ describe('withStoredUploadCleanup', () => {
     ).rejects.toBe(failure);
     expect(deleteFile).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(onCleanupFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ user: 'u1', tenantId: 't1', unrecordedUpload: true }),
+      expect.any(Error),
+    );
   });
 
   it('logs a failed cleanup without replacing the original error', async () => {
@@ -188,7 +200,28 @@ describe('withStoredUploadCleanup', () => {
         },
       ),
     ).rejects.toBe(failure);
-    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs a durable enqueue failure without replacing the original error', async () => {
+    const failure = new Error('createFile failed');
+    const onCleanupFailure = jest.fn().mockRejectedValue(new Error('journal unavailable'));
+    await expect(
+      withStoredUploadCleanup(
+        {
+          stored,
+          resolveDeleteFile: () => undefined,
+          recordExists,
+          req,
+          logger,
+          onCleanupFailure,
+        },
+        async () => {
+          throw failure;
+        },
+      ),
+    ).rejects.toBe(failure);
+    expect(logger.error).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -283,6 +316,17 @@ describe('createStoredUploadDelete', () => {
       })(req, { ...stored, embedded: true }),
     ).rejects.toThrow('missing primary');
     expect(vector).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not acknowledge a missing primary when secondary cleanup failed', async () => {
+    const primary = jest.fn().mockRejectedValue({ code: 'ENOENT' });
+    const vector = jest.fn().mockRejectedValue(new Error('vector service unavailable'));
+    await expect(
+      createStoredUploadDelete({
+        source: 's3',
+        getDeleteFile: strategies({ s3: primary, vectordb: vector }),
+      })(req, { ...stored, embedded: true }),
+    ).rejects.toThrow('vector service unavailable');
   });
 
   it('skips secondary copies the reference does not name', async () => {

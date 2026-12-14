@@ -12,9 +12,9 @@ import {
   throwIfAborted,
 } from './transfer';
 
-const DEFAULT_MAX_FILES = 12;
+export const DEFAULT_MAX_FILES = 12;
 const DEFAULT_MAX_FILE_BYTES = 20 * 1024 * 1024;
-const DEFAULT_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_MAX_TOTAL_BYTES: number = 64 * 1024 * 1024;
 const RESTORED_PREFIX = 'restored';
 const nonByteSources = new Set<string>([FileSources.vectordb, FileSources.document_parser]);
 
@@ -27,6 +27,8 @@ export interface RestoreContainerFilesParams {
   currentMessages: TMessage[];
   /** Files loaded by the caller with an owner, tenant and conversation-scoped query. */
   files: IMongoFile[];
+  /** Explicit current-branch file ids to restore. Omitted, the newest readable revision wins. */
+  selectedFileIds?: string[];
   getStrategyFunctions: (source: string) => {
     getDownloadStream?: (req: ServerRequest, filepath: string) => Promise<NodeJS.ReadableStream>;
   };
@@ -43,11 +45,13 @@ export interface RestoredContainerFile {
   path: string;
   bytes: number;
   cached: boolean;
+  revision: 'current' | 'older';
 }
 
 export interface UnavailableContainerFile {
   sourceFileId: string;
   filename?: string;
+  revision?: 'current' | 'older';
   reason:
     | 'record-missing'
     | 'scope-mismatch'
@@ -61,13 +65,23 @@ export interface UnavailableContainerFile {
 export interface SkippedContainerFile {
   sourceFileId: string;
   filename?: string;
+  revision?: 'current' | 'older';
   reason: 'superseded-filename' | 'file-limit' | 'total-size-limit';
+}
+
+export interface AvailableContainerFile {
+  sourceFileId: string;
+  filename: string;
+  revision: 'older';
+  /** Metadata passed validation, but storage readability has not been checked. */
+  verified: false;
 }
 
 export interface RestoreContainerFilesResult {
   restored: RestoredContainerFile[];
   unavailable: UnavailableContainerFile[];
   skipped: SkippedContainerFile[];
+  available: AvailableContainerFile[];
   instructions: string;
 }
 
@@ -121,7 +135,11 @@ export function collectRestorableFileIds(
   return fileIds;
 }
 
-function scopeMatches(file: IMongoFile, req: ServerRequest, conversationId: string): boolean {
+export function scopeMatches(
+  file: IMongoFile,
+  req: ServerRequest,
+  conversationId: string,
+): boolean {
   if (!req.user || String(file.user) !== req.user.id) return false;
   if ((file.tenantId ?? '') !== (req.user.tenantId ?? '')) return false;
   return file.conversationId == null || file.conversationId === conversationId;
@@ -133,7 +151,7 @@ function timestamp(value: Date | string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function isExpired(file: IMongoFile, now: number): boolean {
+export function isExpired(file: IMongoFile, now: number): boolean {
   const retentionExpiry = timestamp(file.expiredAt ?? undefined);
   const uploadExpiry = timestamp(file.expiresAt);
   return (
@@ -142,7 +160,7 @@ function isExpired(file: IMongoFile, now: number): boolean {
   );
 }
 
-function safeFilename(filename: string): string {
+export function safeFilename(filename: string): string {
   const basename = path.posix.basename(filename.replace(/\\/g, '/'));
   let cleaned = '';
   for (const character of basename) {
@@ -153,6 +171,24 @@ function safeFilename(filename: string): string {
   return cleaned || 'file';
 }
 
+/** Whether metadata identifies a current, scoped byte source suitable for workspace allocation. */
+export function isRestorableFile(
+  file: IMongoFile,
+  req: ServerRequest,
+  conversationId: string,
+): boolean {
+  return (
+    scopeMatches(file, req, conversationId) &&
+    !isExpired(file, Date.now()) &&
+    Boolean(file.filepath) &&
+    Boolean(file.source) &&
+    !nonByteSources.has(file.source) &&
+    Number.isSafeInteger(file.bytes) &&
+    file.bytes >= 0 &&
+    file.bytes <= DEFAULT_MAX_FILE_BYTES
+  );
+}
+
 function restoredFilename(filename: string, digest: string): string {
   return `${RESTORED_PREFIX}-${digest.slice(0, 20)}-${safeFilename(filename)}`;
 }
@@ -161,6 +197,7 @@ function instructionsFor(
   restored: RestoredContainerFile[],
   unavailable: UnavailableContainerFile[],
   skipped: SkippedContainerFile[],
+  available: AvailableContainerFile[],
 ): string {
   const lines = [
     'Persisted conversation files are available in the current Code Interpreter workspace.',
@@ -168,7 +205,10 @@ function instructionsFor(
   if (restored.length > 0) {
     lines.push('Use these exact current-container paths:');
     for (const file of restored) {
-      lines.push(`- ${JSON.stringify(file.filename)}: ${JSON.stringify(file.path)}`);
+      const revision = file.revision === 'older' ? ' (older version)' : '';
+      lines.push(
+        `- id ${JSON.stringify(file.sourceFileId)}, ${JSON.stringify(file.filename)}${revision}: ${JSON.stringify(file.path)}`,
+      );
     }
   } else {
     lines.push('No prior conversation file could be restored into this workspace.');
@@ -176,7 +216,10 @@ function instructionsFor(
   if (unavailable.length > 0) {
     lines.push('These referenced files are unavailable:');
     for (const file of unavailable) {
-      lines.push(`- ${JSON.stringify(file.filename ?? file.sourceFileId)} (${file.reason})`);
+      const revision = file.revision === 'older' ? 'older version' : 'current version';
+      lines.push(
+        `- id ${JSON.stringify(file.sourceFileId)}, ${JSON.stringify(file.filename ?? 'unknown file')} (${revision}; ${file.reason})`,
+      );
     }
     lines.push(
       'Do not invent unavailable file contents or paths; ask the user to provide them again.',
@@ -192,7 +235,34 @@ function instructionsFor(
     }
     lines.push('Ask the user to narrow or reattach them before relying on their contents.');
   }
+  if (available.length > 0) {
+    lines.push('These older versions passed metadata checks but storage is unverified:');
+    for (const file of available) {
+      lines.push(
+        `- id ${JSON.stringify(file.sourceFileId)}, ${JSON.stringify(file.filename)} (older version; explicit selection required)`,
+      );
+    }
+    lines.push('Ask the user to select the older version explicitly before using its contents.');
+  }
   return lines.join('\n');
+}
+
+function unavailableReason(
+  file: IMongoFile,
+  currentTime: number,
+  maxFileBytes: number,
+): UnavailableContainerFile['reason'] | undefined {
+  if (isExpired(file, currentTime)) return 'expired';
+  if (
+    !file.filepath ||
+    !file.source ||
+    nonByteSources.has(file.source) ||
+    !Number.isSafeInteger(file.bytes) ||
+    file.bytes < 0
+  ) {
+    return 'source-unavailable';
+  }
+  if (file.bytes > maxFileBytes) return 'size-limit';
 }
 
 /** Restores persisted inputs and recent output versions into an explicit active container. */
@@ -204,13 +274,20 @@ export async function restoreContainerFiles({
   conversationId,
   currentMessages,
   files,
+  selectedFileIds,
   getStrategyFunctions,
   maxFiles = DEFAULT_MAX_FILES,
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES,
   now = Date.now,
 }: RestoreContainerFilesParams): Promise<RestoreContainerFilesResult> {
-  const relevantIds = new Set(collectRestorableFileIds(currentMessages, conversationId));
+  const relevantFileIds = collectRestorableFileIds(currentMessages, conversationId);
+  const relevantIds = new Set(relevantFileIds);
+  const explicitSelection = selectedFileIds !== undefined;
+  const selectedIdSet = explicitSelection
+    ? new Set(selectedFileIds.filter((id) => relevantIds.has(id)))
+    : relevantIds;
+  const attemptedIds = relevantFileIds.filter((id) => selectedIdSet.has(id));
   const recordsById = new Map<string, IMongoFile>();
   for (const file of files) {
     if (relevantIds.has(file.file_id) && !recordsById.has(file.file_id)) {
@@ -220,74 +297,56 @@ export async function restoreContainerFiles({
 
   const unavailable: UnavailableContainerFile[] = [];
   const skipped: SkippedContainerFile[] = [];
-  const candidates: IMongoFile[] = [];
-  const candidateNames = new Set<string>();
+  const available: AvailableContainerFile[] = [];
+  const revisionById = new Map<string, 'current' | 'older'>();
+  const filenameKeyById = new Map<string, string>();
+  const seenNames = new Set<string>();
+  for (const id of relevantFileIds) {
+    const file = recordsById.get(id);
+    if (!file || !scopeMatches(file, req, conversationId)) continue;
+    const filenameKey = safeFilename(file.filename).toLowerCase();
+    revisionById.set(id, seenNames.has(filenameKey) ? 'older' : 'current');
+    filenameKeyById.set(id, filenameKey);
+    seenNames.add(filenameKey);
+  }
+
   const currentTime = now();
-  for (const id of relevantIds) {
+  const transfer = { client, containerId, signal };
+  const remoteFiles = await listContainerFiles(transfer);
+  const restored: RestoredContainerFile[] = [];
+  let restoredBytes = 0;
+  const resolvedNames = new Set<string>();
+  for (const id of attemptedIds) {
     const file = recordsById.get(id);
     if (!file) {
       unavailable.push({ sourceFileId: id, reason: 'record-missing' });
       continue;
     }
     if (!scopeMatches(file, req, conversationId)) {
-      unavailable.push({ sourceFileId: id, filename: file.filename, reason: 'scope-mismatch' });
+      unavailable.push({ sourceFileId: id, reason: 'scope-mismatch' });
       continue;
     }
-    const filenameKey = safeFilename(file.filename).toLowerCase();
-    if (candidateNames.has(filenameKey)) {
+    const filenameKey = filenameKeyById.get(id) ?? safeFilename(file.filename).toLowerCase();
+    const revision = revisionById.get(id) ?? 'current';
+    if (!explicitSelection && resolvedNames.has(filenameKey)) {
       skipped.push({
         sourceFileId: file.file_id,
         filename: file.filename,
+        revision,
         reason: 'superseded-filename',
       });
       continue;
     }
-    candidateNames.add(filenameKey);
-    if (isExpired(file, currentTime)) {
-      unavailable.push({ sourceFileId: id, filename: file.filename, reason: 'expired' });
-      continue;
-    }
-    if (
-      !file.filepath ||
-      !file.source ||
-      nonByteSources.has(file.source) ||
-      !Number.isSafeInteger(file.bytes) ||
-      file.bytes < 0
-    ) {
-      unavailable.push({ sourceFileId: id, filename: file.filename, reason: 'source-unavailable' });
-      continue;
-    }
-    if (file.bytes > maxFileBytes) {
-      unavailable.push({ sourceFileId: id, filename: file.filename, reason: 'size-limit' });
-      continue;
-    }
-    candidates.push(file);
-  }
-
-  const selected: IMongoFile[] = [];
-  let selectedBytes = 0;
-  for (const file of candidates) {
-    if (selected.length >= maxFiles) {
-      skipped.push({ sourceFileId: file.file_id, filename: file.filename, reason: 'file-limit' });
-      continue;
-    }
-    if (selectedBytes + file.bytes > maxTotalBytes) {
-      skipped.push({
-        sourceFileId: file.file_id,
+    const metadataFailure = unavailableReason(file, currentTime, maxFileBytes);
+    if (metadataFailure) {
+      unavailable.push({
+        sourceFileId: id,
         filename: file.filename,
-        reason: 'total-size-limit',
+        revision,
+        reason: metadataFailure,
       });
       continue;
     }
-    selectedBytes += file.bytes;
-    selected.push(file);
-  }
-
-  const transfer = { client, containerId, signal };
-  const remoteFiles = await listContainerFiles(transfer);
-  const restored: RestoredContainerFile[] = [];
-  let restoredBytes = 0;
-  for (const file of selected) {
     throwIfAborted(signal);
     let buffer: Buffer;
     try {
@@ -296,6 +355,7 @@ export async function restoreContainerFiles({
         unavailable.push({
           sourceFileId: file.file_id,
           filename: file.filename,
+          revision,
           reason: 'source-unavailable',
         });
         continue;
@@ -308,7 +368,18 @@ export async function restoreContainerFiles({
       unavailable.push({
         sourceFileId: file.file_id,
         filename: file.filename,
+        revision,
         reason: error instanceof RangeError ? 'size-limit' : 'download-failed',
+      });
+      continue;
+    }
+    if (!explicitSelection) resolvedNames.add(filenameKey);
+    if (restored.length >= maxFiles) {
+      skipped.push({
+        sourceFileId: file.file_id,
+        filename: file.filename,
+        revision,
+        reason: 'file-limit',
       });
       continue;
     }
@@ -316,6 +387,7 @@ export async function restoreContainerFiles({
       skipped.push({
         sourceFileId: file.file_id,
         filename: file.filename,
+        revision,
         reason: 'total-size-limit',
       });
       continue;
@@ -335,6 +407,7 @@ export async function restoreContainerFiles({
         path: cached.path,
         bytes: buffer.byteLength,
         cached: true,
+        revision,
       });
       restoredBytes += buffer.byteLength;
       continue;
@@ -354,6 +427,7 @@ export async function restoreContainerFiles({
         path: uploaded.path,
         bytes: buffer.byteLength,
         cached: false,
+        revision,
       });
       restoredBytes += buffer.byteLength;
     } catch (error) {
@@ -361,8 +435,48 @@ export async function restoreContainerFiles({
       unavailable.push({
         sourceFileId: file.file_id,
         filename: file.filename,
+        revision,
         reason: 'upload-failed',
       });
+    }
+  }
+
+  if (explicitSelection) {
+    const failedSelectedNames = new Set(
+      unavailable
+        .filter(({ sourceFileId }) => selectedIdSet.has(sourceFileId))
+        .map(({ sourceFileId }) => filenameKeyById.get(sourceFileId))
+        .filter((name): name is string => name !== undefined),
+    );
+    const restoredNames = new Set(
+      restored
+        .map(({ sourceFileId }) => filenameKeyById.get(sourceFileId))
+        .filter((name): name is string => name !== undefined),
+    );
+    const reportedNames = new Set<string>();
+    for (const id of relevantFileIds) {
+      if (selectedIdSet.has(id)) continue;
+      const file = recordsById.get(id);
+      const filenameKey = filenameKeyById.get(id);
+      if (
+        !file ||
+        !filenameKey ||
+        reportedNames.has(filenameKey) ||
+        restoredNames.has(filenameKey) ||
+        !failedSelectedNames.has(filenameKey) ||
+        revisionById.get(id) !== 'older' ||
+        !scopeMatches(file, req, conversationId) ||
+        unavailableReason(file, currentTime, maxFileBytes)
+      ) {
+        continue;
+      }
+      available.push({
+        sourceFileId: id,
+        filename: file.filename,
+        revision: 'older',
+        verified: false,
+      });
+      reportedNames.add(filenameKey);
     }
   }
 
@@ -370,6 +484,7 @@ export async function restoreContainerFiles({
     restored,
     unavailable,
     skipped,
-    instructions: instructionsFor(restored, unavailable, skipped),
+    available,
+    instructions: instructionsFor(restored, unavailable, skipped, available),
   };
 }

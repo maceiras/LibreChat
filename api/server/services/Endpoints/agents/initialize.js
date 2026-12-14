@@ -125,6 +125,7 @@ const db = require('~/models');
 const { getFileStorage } = require('~/server/services/Files/operations');
 const { getAppConfig } = require('~/server/services/Config');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { enqueueStoredUploadCleanup } = require('~/server/services/Files/process');
 const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
@@ -2082,6 +2083,8 @@ const initializeClientWithProvider = async ({
       getStrategyFunctions,
       getRetentionExpiry,
       createFile: db.createFile,
+      findFileById: db.findFileById,
+      enqueueStoredUploadCleanup,
       imageSource: getFileStrategy(req.config, { isImage: true }),
     },
     contentParts,

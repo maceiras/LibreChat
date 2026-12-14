@@ -32,6 +32,7 @@ import type {
   AgentInputs,
   FallbackConfig,
   GenericTool,
+  GraphTools,
   RunConfig,
   IState,
   LCTool,
@@ -152,6 +153,7 @@ import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
+import { PREPARE_WORKSPACE } from './preparation';
 import { isUserProvided } from '~/utils/common';
 
 /** Expected shape of JSON tool search results */
@@ -476,6 +478,7 @@ export function shouldReplayReasoningContent(
 }
 
 type RunAgent = Omit<Agent, 'tools'> & {
+  bindWorkspaceTools?: (tools: GraphTools) => void;
   provisionState?: ProvisionState;
   fileConsumers?: TurnFileConsumers;
   azureOptions?: t.AzureOptions;
@@ -2798,8 +2801,17 @@ export async function createRun({
     }
 
     if (runFilesActive) {
+      // Preserve the host-only rule even when a native descriptor is temporarily hidden.
+      if (agent.bindWorkspaceTools) {
+        throw new Error(
+          'Run file sharing requires host-dispatched tools with explicit definitions.',
+        );
+      }
       tools = eventOnlyRunFileTools(tools, toolDefinitions);
     }
+
+    // The SDK binds this final, filtered array afresh before each model step.
+    if (tools) agent.bindWorkspaceTools?.(tools);
 
     const effectiveMaxContextTokens = computeEffectiveMaxContextTokens(
       summarization.reserveRatio,
@@ -3283,6 +3295,8 @@ export async function createRun({
     eagerEventToolExecution: {
       enabled: true,
       excludeToolNames: [
+        // Claim a session and stage files only once the full selection is final.
+        PREPARE_WORKSPACE,
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
         Constants.EXECUTE_CODE,

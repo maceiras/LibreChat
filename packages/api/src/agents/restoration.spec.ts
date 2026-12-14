@@ -8,7 +8,7 @@ import { FileContext, FileSources } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
-import { collectRestorableFileIds, restoreContainerFiles } from './restoration';
+import { isRestorableFile, collectRestorableFileIds, restoreContainerFiles } from './restoration';
 import { prepareOpenAIContainer } from './container';
 import { createOpenAIResources } from './native';
 
@@ -302,7 +302,168 @@ describe('restoreContainerFiles', () => {
 
     expect(result.restored.map(({ sourceFileId }) => sourceFileId)).toEqual(['unscoped']);
     expect(result.unavailable.filter(({ reason }) => reason === 'scope-mismatch')).toHaveLength(3);
+    expect(result.unavailable.filter(({ reason }) => reason === 'scope-mismatch')).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ filename: expect.any(String) })]),
+    );
+    expect(result.instructions).not.toContain('owner.csv');
+    expect(result.instructions).not.toContain('tenant.csv');
+    expect(result.instructions).not.toContain('branch.csv');
     expect(setup.getDownloadStream).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['expired', 'download-failed'] as const)(
+    'restores and labels an older readable revision when the current one is %s',
+    async (failure) => {
+      const api = openAIClient();
+      const messages = [
+        message('root', null, true, ['older']),
+        message('output', 'root', false, [], ['current']),
+      ];
+      const older = storedFile('older', 'report.xlsx', { bytes: 3 });
+      const current = storedFile('current', 'report.xlsx', {
+        bytes: 3,
+        ...(failure === 'expired' && { expiresAt: new Date('2025-01-01T00:00:00.000Z') }),
+      });
+      const setup = restoreParams({
+        currentMessages: messages,
+        files: [older, current],
+        contents: new Map<string, Buffer | Error>([
+          [older.filepath, Buffer.from('old')],
+          [
+            current.filepath,
+            failure === 'download-failed' ? new Error('storage unavailable') : Buffer.from('new'),
+          ],
+        ]),
+        client: api.client,
+      });
+
+      const result = await restoreContainerFiles({
+        ...setup.params,
+        now: () => Date.parse('2026-01-01T00:00:00.000Z'),
+      });
+
+      expect(result.restored).toEqual([
+        expect.objectContaining({ sourceFileId: 'older', revision: 'older' }),
+      ]);
+      expect(api.uploads[0].bytes).toEqual(Buffer.from('old'));
+      expect(result.unavailable).toContainEqual(
+        expect.objectContaining({
+          sourceFileId: 'current',
+          revision: 'current',
+          reason: failure,
+        }),
+      );
+      expect(result.instructions).toContain('id "current"');
+      expect(result.instructions).toContain('id "older"');
+      expect(result.instructions).toContain('older version');
+    },
+  );
+
+  it('restores an explicitly selected older revision without reserving its filename', async () => {
+    const api = openAIClient();
+    const messages = [
+      message('root', null, true, ['older']),
+      message('output', 'root', false, [], ['current']),
+    ];
+    const older = storedFile('older', 'report.xlsx', { bytes: 3 });
+    const current = storedFile('current', 'report.xlsx', { bytes: 3 });
+    const setup = restoreParams({
+      currentMessages: messages,
+      files: [older, current],
+      contents: new Map([
+        [older.filepath, Buffer.from('old')],
+        [current.filepath, Buffer.from('new')],
+      ]),
+      client: api.client,
+    });
+
+    const result = await restoreContainerFiles({ ...setup.params, selectedFileIds: ['older'] });
+
+    expect(result.restored).toEqual([
+      expect.objectContaining({ sourceFileId: 'older', revision: 'older' }),
+    ]);
+    expect(api.uploads).toHaveLength(1);
+    expect(api.uploads[0].bytes).toEqual(Buffer.from('old'));
+    expect(setup.getDownloadStream).not.toHaveBeenCalledWith(expect.anything(), current.filepath);
+    expect(result.instructions).toContain('id "older"');
+    expect(result.instructions).toContain('older version');
+  });
+
+  it('does not substitute an older revision for a failed explicit selection', async () => {
+    const api = openAIClient();
+    const messages = [
+      message('root', null, true, ['older']),
+      message('output', 'root', false, [], ['current']),
+    ];
+    const older = storedFile('older', 'report.xlsx', { bytes: 3 });
+    const current = storedFile('current', 'report.xlsx', {
+      bytes: 3,
+      expiresAt: new Date('2025-01-01T00:00:00.000Z'),
+    });
+    const setup = restoreParams({
+      currentMessages: messages,
+      files: [older, current],
+      contents: new Map([
+        [older.filepath, Buffer.from('old')],
+        [current.filepath, Buffer.from('new')],
+      ]),
+      client: api.client,
+    });
+
+    const result = await restoreContainerFiles({
+      ...setup.params,
+      selectedFileIds: ['current', 'off-branch'],
+      now: () => Date.parse('2026-01-01T00:00:00.000Z'),
+    });
+
+    expect(result.restored).toHaveLength(0);
+    expect(api.uploads).toHaveLength(0);
+    expect(setup.getDownloadStream).not.toHaveBeenCalled();
+    expect(result.available).toEqual([
+      {
+        sourceFileId: 'older',
+        filename: 'report.xlsx',
+        revision: 'older',
+        verified: false,
+      },
+    ]);
+    expect(result.instructions).toContain('id "older"');
+    expect(result.instructions).toContain('storage is unverified');
+    expect(result.instructions).not.toContain('off-branch');
+  });
+
+  it('checks scope, expiry, source kind and metadata size before workspace allocation', () => {
+    expect(isRestorableFile(storedFile('valid', 'valid.csv'), request(), conversationId)).toBe(
+      true,
+    );
+    expect(
+      isRestorableFile(
+        storedFile('expired', 'expired.csv', { expiresAt: new Date('2020-01-01T00:00:00.000Z') }),
+        request(),
+        conversationId,
+      ),
+    ).toBe(false);
+    expect(
+      isRestorableFile(
+        storedFile('other-tenant', 'private.csv', { tenantId: 'tenant-2' }),
+        request(),
+        conversationId,
+      ),
+    ).toBe(false);
+    expect(
+      isRestorableFile(
+        storedFile('non-byte', 'rag.pdf', { source: FileSources.vectordb }),
+        request(),
+        conversationId,
+      ),
+    ).toBe(false);
+    expect(
+      isRestorableFile(
+        storedFile('too-large', 'large.csv', { bytes: 20 * 1024 * 1024 + 1 }),
+        request(),
+        conversationId,
+      ),
+    ).toBe(false);
   });
 
   it('keeps the newest file when a filename was reused', async () => {
@@ -666,13 +827,14 @@ describe('durable workbook restoration across managed container replacement', ()
         contents: new Map([[workbook.filepath, workbookBytes]]),
         client: api.client,
       });
-      const instructions = await createOpenAIResources({
+      const resources = createOpenAIResources({
         req: restoration.params.req,
         getFiles: jest.fn(async () => [workbook]),
         getSkillByName: jest.fn(async () => null),
         listSkillFiles: jest.fn(async () => []),
         getStrategyFunctions: restoration.params.getStrategyFunctions,
-      }).prepare({
+      });
+      const inventory = await resources.prepare({
         container: followup,
         agent: followup.agent,
         conversationId,
@@ -680,6 +842,14 @@ describe('durable workbook restoration across managed container replacement', ()
         payload: [],
         signal,
       });
+      const prepareWorkspace = resources.loadTools(['prepare_workspace'], 'primary')[0];
+
+      expect(inventory).toContain(workbook.file_id);
+      expect(api.uploads).toHaveLength(0);
+      expect(followup.agent.tools).toEqual([]);
+      expect(prepareWorkspace).toBeDefined();
+
+      const instructions = await prepareWorkspace.invoke({ file_ids: [workbook.file_id] });
 
       expect(api.uploads).toHaveLength(1);
       expect(api.uploads[0]).toEqual(

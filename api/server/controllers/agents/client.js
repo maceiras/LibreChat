@@ -4745,12 +4745,6 @@ class AgentClient extends BaseClient {
         version: 'v2',
       };
 
-      const toolSet = buildRunToolSet(
-        this.options.agent,
-        this.agentConfigs?.values(),
-        this.options.subagentTasks == null ? undefined : [Constants.CHECK_BACKGROUND_TASK],
-        payload,
-      );
       const tokenCounter = withRetainedAnswerTokenCounter(
         await createCachedTokenCounter(this.getEncoding()),
         this.getEncoding(),
@@ -4774,6 +4768,12 @@ class AgentClient extends BaseClient {
       });
       this.openAIContainer = nativeWorkspaces.container;
       const preparedAgents = nativeWorkspaces.roots;
+      const toolSet = buildRunToolSet(
+        preparedAgents[0],
+        preparedAgents.slice(1),
+        this.options.subagentTasks == null ? undefined : [Constants.CHECK_BACKGROUND_TASK],
+        payload,
+      );
 
       /** Pre-resolve invoked skill bodies + re-prime files before formatting messages */
       if (this.eventActorContinuation === 'cold') {

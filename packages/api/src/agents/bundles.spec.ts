@@ -47,6 +47,7 @@ function json(value: unknown, status = 200): Response {
 }
 
 function setup(state: RemoteState = { uploads: 0, uploadFailures: 0 }) {
+  let downloads = 0;
   const fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const href = String(url);
     if (href.endsWith('/containers/cntr_bundle/files') && init?.method?.toUpperCase() === 'POST') {
@@ -106,18 +107,28 @@ function setup(state: RemoteState = { uploads: 0, uploadFailures: 0 }) {
     maxRetries: 0,
   });
   const getStrategyFunctions: PrimeSkillFilesParams['getStrategyFunctions'] = () => ({
-    getDownloadStream: async () => Readable.from(binary),
+    getDownloadStream: async () => {
+      downloads++;
+      return Readable.from(binary);
+    },
   });
-  const makePrimer = (signal = new AbortController().signal) =>
+  const makePrimer = (signal = new AbortController().signal, req = {} as ServerRequest) =>
     createOpenAISkillResourcePrimer({
       client,
       containerId: 'cntr_bundle',
-      req: {} as ServerRequest,
+      req,
       getStrategyFunctions,
       signal,
       retryDelayMs: 0,
     });
-  return { state, fetch, makePrimer };
+  return {
+    state,
+    fetch,
+    makePrimer,
+    get downloads() {
+      return downloads;
+    },
+  };
 }
 
 describe('OpenAI skill resource bundles', () => {
@@ -211,6 +222,57 @@ describe('OpenAI skill resource bundles', () => {
       name: 'AbortError',
     });
     expect(s.state.uploads).toBe(3);
+  });
+
+  it('shares concurrent bundle preparation for the same scope and exact revision', async () => {
+    const s = setup();
+    const primer = s.makePrimer(undefined, {
+      user: { id: 'user-1', tenantId: 'tenant-1' },
+      body: { conversationId: 'conversation-1', agentId: 'agent-1' },
+    } as ServerRequest);
+
+    const [first, second] = await Promise.all([
+      primer.ensureSkill(skill, files),
+      primer.ensureSkill(
+        skill,
+        files.map((file) => ({ ...file })),
+      ),
+    ]);
+
+    expect(second).toEqual(first);
+    expect(s.downloads).toBe(1);
+    expect(s.state.uploads).toBe(1);
+
+    await primer.ensureSkill(skill, files);
+    expect(s.downloads).toBe(2);
+    expect(s.state.uploads).toBe(1);
+  });
+
+  it('does not share preparation across revisions, file metadata, or authorization scopes', async () => {
+    const s = setup();
+    const request = {
+      user: { id: 'user-1', tenantId: 'tenant-1' },
+      body: { conversationId: 'conversation-1', agentId: 'agent-1' },
+    } as ServerRequest;
+    const primer = s.makePrimer(undefined, request);
+
+    await Promise.all([
+      primer.ensureSkill(skill, files),
+      primer.ensureSkill(skill, [{ ...files[0], filepath: '/storage/revised.bin' }]),
+      primer.ensureSkill({ ...skill, version: skill.version + 1 }, files),
+    ]);
+    expect(s.downloads).toBe(3);
+
+    await Promise.all([
+      s.makePrimer(undefined, request).ensureSkill(skill, files),
+      s
+        .makePrimer(undefined, {
+          user: { id: 'user-2', tenantId: 'tenant-1' },
+          body: { conversationId: 'conversation-1', agentId: 'agent-1' },
+        } as ServerRequest)
+        .ensureSkill(skill, files),
+    ]);
+    expect(s.downloads).toBe(5);
   });
 
   it.each(['../secret.py', '/absolute.py', 'dir\\..\\secret.py'])(

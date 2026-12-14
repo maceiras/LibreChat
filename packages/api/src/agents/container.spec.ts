@@ -418,6 +418,31 @@ describe('OpenAI container reuse', () => {
     }
   });
 
+  it.each([404, 429, 503])(
+    'checks recent history lazily and replaces only missing sessions (HTTP %s)',
+    async (httpStatus) => {
+      const s = setup({ httpStatus });
+      const session = await prepareOpenAIContainer(s.agent, {
+        ...s.params,
+        messageId: 'next-message',
+        history: await s.history(),
+        deferReuse: true,
+      });
+      expect(s.fetch).not.toHaveBeenCalled();
+      expect(s.claim).not.toHaveBeenCalled();
+      if (httpStatus === 404) {
+        await expect(session.ensure()).resolves.toBe('cntr_explicit');
+        expect(session.wasReset?.()).toBe(true);
+        expect(s.fetch).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(session.ensure()).rejects.toMatchObject({ status: httpStatus });
+        expect(session.snapshot()).toBeUndefined();
+        expect(s.fetch).toHaveBeenCalledTimes(1);
+      }
+      expect(s.claim).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([429, 500])(
     'does not consume the continuation on a transient %s preflight failure',
     async (httpStatus) => {

@@ -9,6 +9,7 @@ export * from './storage';
 export * from './operations';
 export * from './dispatch';
 export * from './orphan';
+export * from './cleanup';
 export * from './extract';
 export * from './documents/crud';
 export * from './encode';

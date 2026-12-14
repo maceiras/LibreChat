@@ -557,6 +557,9 @@ const defaultSkillImportSizeLimit = mbToBytes(50);
 const defaultTokenLimit = 100000;
 const defaultContextSizeLimit = mbToBytes(128);
 const defaultContextCharLimit = 1_000_000;
+const defaultCodeInterpreterOutputFileLimit = 10;
+const defaultCodeInterpreterOutputTotalSizeLimit = mbToBytes(64);
+const defaultCodeInterpreterOutputTransferTimeoutMs = 120_000;
 const assistantsFileConfig = {
   fileLimit: 10,
   fileSizeLimit: defaultSizeLimit,
@@ -592,6 +595,11 @@ export const fileConfig = {
     fileSizeLimit: defaultSkillImportSizeLimit,
     importCleanupConcurrency: DEFAULT_SKILL_IMPORT_CLEANUP_CONCURRENCY,
     deletionCleanupConcurrency: DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY,
+  },
+  codeInterpreterOutput: {
+    fileLimit: defaultCodeInterpreterOutputFileLimit,
+    totalSizeLimit: defaultCodeInterpreterOutputTotalSizeLimit,
+    transferTimeoutMs: defaultCodeInterpreterOutputTransferTimeoutMs,
   },
   serverFileSizeLimit: defaultSizeLimit,
   avatarSizeLimit: mbToBytes(2),
@@ -661,6 +669,13 @@ const skillFileConfigSchema = z.object({
   deletionCleanupConcurrency: z.number().int().positive().optional(),
 });
 
+const codeInterpreterOutputSchema = z.object({
+  fileLimit: z.number().int().min(0).optional(),
+  /** Configured in MiB and converted to bytes by `mergeFileConfig`. */
+  totalSizeLimit: z.number().min(0).optional(),
+  transferTimeoutMs: z.number().int().positive().optional(),
+});
+
 export const fileConfigSchema = z.object({
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
@@ -671,6 +686,7 @@ export const fileConfigSchema = z.object({
   vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
   endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
   skills: skillFileConfigSchema.optional(),
+  codeInterpreterOutput: codeInterpreterOutputSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),
@@ -1269,6 +1285,9 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     skills: {
       ...fileConfig.skills,
     },
+    codeInterpreterOutput: {
+      ...fileConfig.codeInterpreterOutput,
+    },
     ocr: {
       ...fileConfig.ocr,
       supportedMimeTypes: fileConfig.ocr?.supportedMimeTypes || [],
@@ -1351,6 +1370,16 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     mergedConfig.skills = {
       ...mergedConfig.skills,
       fileSizeLimit: mbToBytes(dynamic.skills.fileSizeLimit),
+    };
+  }
+
+  if (dynamic.codeInterpreterOutput !== undefined) {
+    mergedConfig.codeInterpreterOutput = {
+      ...mergedConfig.codeInterpreterOutput,
+      ...dynamic.codeInterpreterOutput,
+      ...(dynamic.codeInterpreterOutput.totalSizeLimit !== undefined && {
+        totalSizeLimit: mbToBytes(dynamic.codeInterpreterOutput.totalSizeLimit),
+      }),
     };
   }
 

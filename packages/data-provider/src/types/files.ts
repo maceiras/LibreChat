@@ -75,6 +75,14 @@ export type FileConfig = {
     deletionCleanupConcurrency?: number;
     fileSizeLimit?: number;
   };
+  /** Cumulative limits for files published by provider-hosted Code Interpreter runs. */
+  codeInterpreterOutput?: {
+    fileLimit?: number;
+    /** Aggregate bytes downloaded from the provider during one chat turn. */
+    totalSizeLimit?: number;
+    /** Aggregate wall-clock milliseconds spent retrieving and persisting outputs in one turn. */
+    transferTimeoutMs?: number;
+  };
   fileTokenLimit?: number;
   /** Maximum aggregate model-bound attachment bytes admitted into one agent turn. */
   fileContextSizeLimit?: number;
@@ -122,6 +130,14 @@ export type FileConfigInput = {
     /** Maximum concurrent blob deletions during whole-Skill cleanup. */
     deletionCleanupConcurrency?: number;
     fileSizeLimit?: number;
+  };
+  /** Cumulative limits for files published by provider-hosted Code Interpreter runs. */
+  codeInterpreterOutput?: {
+    fileLimit?: number;
+    /** Aggregate megabytes downloaded from the provider during one chat turn. */
+    totalSizeLimit?: number;
+    /** Aggregate wall-clock milliseconds spent retrieving and persisting outputs in one turn. */
+    transferTimeoutMs?: number;
   };
   serverFileSizeLimit?: number;
   avatarSizeLimit?: number;
