@@ -5,6 +5,19 @@ Current base: LibreChat `v0.8.9` (`d4e85d220`). Entries are listed newest first.
 Features are grouped by integration date, with commit references, behavior changes,
 and compatibility, limitations, and validation notes when available.
 
+## 2026-12-15
+
+- Add opt-in `fileConfig.onDemand` for ordinary Responses chat attachments.
+  Index PDF, Office, CSV and text uploads locally in a bounded worker. Send
+  new images once and keep file references available after summarization.
+- Let the model call `provide_files` for local BM25 search, located text
+  with a continuation cursor, or selected PDF pages and compatible originals.
+  Recheck access and share budgets across concurrent calls. Preserve explicit
+  destinations and the large-PDF text route when disabled.
+- Checked upload, index privacy, routing, history, parallel reads, tool
+  execution with simulated Responses, the compiled PDF worker, package builds,
+  TypeScript, lint and Lighthouse. No live provider evaluation.
+
 ## 2026-12-14
 
 - Allow trusted custom endpoints to opt into provider billing. Use the

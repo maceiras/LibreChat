@@ -62,7 +62,7 @@ type GetMessagesByParentId = (
 ) => Promise<unknown[]>;
 
 /** Fields to strip before deriving the display-only preview. */
-const FILE_STRIP_FIELDS = ['text', 'textPreview', '_id', '__v'] as const;
+const FILE_STRIP_FIELDS = ['text', 'textPreview', 'onDemand', '_id', '__v'] as const;
 
 type FilePreviewSource = Partial<
   Pick<TFile, 'file_id' | 'filename' | 'type' | 'text' | 'textFormat' | 'textPreview'>

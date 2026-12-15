@@ -5,6 +5,9 @@ const { getBufferString, HumanMessage } = require('@librechat/agents/langchain/m
 const {
   createRun,
   prepareNativeOpenAIWorkspaces,
+  partitionOnDemandCurrentFiles,
+  prepareOnDemandDocumentInputs,
+  isHistoricalOnDemandFile,
   isEnabled,
   checkAccess,
   buildRunToolSet,
@@ -244,6 +247,7 @@ const {
   PermissionTypes,
   AgentCapabilities,
   hasActivePiiPatterns,
+  getOnDemandFileConfig,
   isAgentsEndpoint,
   isEphemeralAgentId,
   removeNullishValues,
@@ -396,6 +400,37 @@ function getUserFacingRequestError(baseMessage, error, appConfig) {
 }
 
 class AgentClient extends BaseClient {
+  getOnDemandFileConfig() {
+    if (this.eventActorInvocationId != null) {
+      return undefined;
+    }
+    return getOnDemandFileConfig(
+      this.options.req?.config?.fileConfig,
+      this.options.agent?.deliveryRouting?.endpoint,
+    );
+  }
+
+  isHistoricalOnDemandFile(file) {
+    return isHistoricalOnDemandFile(file, this.getOnDemandFileConfig());
+  }
+
+  shouldSuppressHistoricalFileContext() {
+    return this.getOnDemandFileConfig() != null;
+  }
+
+  shouldMaterializeOnDemandFallback(file) {
+    const config = this.getOnDemandFileConfig();
+    if (file == null) {
+      return config == null;
+    }
+    return (
+      file.metadata?.onDemand === true &&
+      file.metadata?.destinationChosen !== true &&
+      (!file.context || file.context === 'message_attachment') &&
+      !isHistoricalOnDemandFile(file, config)
+    );
+  }
+
   getModelBoundAttachmentsForEndpoint(attachments) {
     return filterFilesByEndpointRuntimeConfig(this.options.req.config, {
       files: (attachments ?? []).filter(isModelBoundAttachmentFile),
@@ -2401,10 +2436,11 @@ class AgentClient extends BaseClient {
      * through the stored-row query when there was no read. Rendered here,
      * applied after SDK summary slicing in chatCompletion.
      */
+    const storedHistoryRows = this.loadedHistoryRows ?? messages;
     const retainedAnswersPromise = prepareRetainedAnswers({
       messages,
       parentMessageId,
-      storedRows: this.loadedHistoryRows,
+      storedRows: storedHistoryRows,
       getMessages: db.getMessages,
       conversationId: this.conversationId,
       userId: this.user ?? this.options.req.user?.id,
@@ -2489,9 +2525,33 @@ class AgentClient extends BaseClient {
       files: [...modelBoundFileContexts],
     });
     const requestAttachmentsSource = this.options.attachments;
-    const requestAttachments = requestAttachmentsSource ? await requestAttachmentsSource : [];
+    let requestAttachments = requestAttachmentsSource ? await requestAttachmentsSource : [];
+    const onDemandFileConfig = this.getOnDemandFileConfig();
+    if (requestAttachments.some((file) => this.shouldMaterializeOnDemandFallback(file))) {
+      requestAttachments = await this.materializeCurrentOnDemandFallbacks(requestAttachments);
+    }
+    const requestFileIds = (this.options.req?.body?.files ?? [])
+      .map((file) => file?.file_id)
+      .filter((fileId) => typeof fileId === 'string' && fileId.length > 0);
+    const onDemandCurrentFiles = partitionOnDemandCurrentFiles({
+      files: requestAttachments,
+      requestFileIds,
+      config: onDemandFileConfig,
+    });
+    const latestMessage = orderedMessages[orderedMessages.length - 1];
+    this.documentInputs = prepareOnDemandDocumentInputs({
+      config: onDemandFileConfig,
+      currentFiles: onDemandCurrentFiles.currentFiles,
+      historyRows: storedHistoryRows,
+      historyHeadMessageId: latestMessage?.parentMessageId ?? parentMessageId,
+      query: latestMessage?.text,
+    });
     const modelBoundRequestAttachments =
       this.getModelBoundAttachmentsForEndpoint(requestAttachments);
+    const suppressedCurrentFileIds = collectFileIds(onDemandCurrentFiles.suppressedFiles);
+    const modelBoundPromptAttachments = modelBoundRequestAttachments.filter(
+      (file) => !file?.file_id || !suppressedCurrentFileIds.has(file.file_id),
+    );
     const retainedHistoricalFileContexts =
       this.options.resendFiles === false
         ? orderedMessages
@@ -2507,7 +2567,7 @@ class AgentClient extends BaseClient {
     const sharedAttachmentFiles = [
       ...Object.values(this.message_file_map ?? {}).flat(),
       ...(this.modelBoundHistoricalSteerFiles ?? []),
-      ...modelBoundRequestAttachments,
+      ...modelBoundPromptAttachments,
     ];
     const sharedRunAttachmentIds = collectFileIds(sharedAttachmentFiles);
     this.options.agentContextAttachmentsByAgentId = resolveScopedTurnAttachments({
@@ -2516,7 +2576,7 @@ class AgentClient extends BaseClient {
       resendFiles: this.options.resendFiles,
       messages: orderedMessages,
       historicalFiles: this.authorizedHistoricalFiles,
-      requestAttachments,
+      requestAttachments: onDemandCurrentFiles.promptFiles,
       sharedRunAttachmentIds,
       attachmentsByAgentId: this.options.agentContextAttachmentsByAgentId,
     });
@@ -2573,18 +2633,17 @@ class AgentClient extends BaseClient {
 
     if (requestAttachmentsSource) {
       const attachments = this.getProcessableAttachmentsForEndpoint(
-        requestAttachments,
-        modelBoundRequestAttachments,
+        onDemandCurrentFiles.promptFiles,
+        modelBoundPromptAttachments,
       );
-      const latestMessage = orderedMessages[orderedMessages.length - 1];
       this.modelBoundCurrentFiles = [...modelBoundRequestAttachments];
 
       assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: this.options.req.config?.filters,
-        files: modelBoundRequestAttachments,
+        files: modelBoundPromptAttachments,
       });
-      for (const attachment of modelBoundRequestAttachments) {
+      for (const attachment of modelBoundPromptAttachments) {
         if (attachment) {
           modelBoundFileContexts.add(attachment);
         }
@@ -2601,11 +2660,17 @@ class AgentClient extends BaseClient {
       }
 
       const [, files] = await Promise.all([
-        this.addFileContextToMessage(latestMessage, modelBoundRequestAttachments),
+        this.addFileContextToMessage(latestMessage, modelBoundPromptAttachments),
         this.processAttachments(latestMessage, attachments),
       ]);
 
-      this.options.attachments = files;
+      const processedFileIds = collectFileIds(files);
+      this.options.attachments = [
+        ...files,
+        ...onDemandCurrentFiles.suppressedFiles.filter(
+          (file) => !file?.file_id || !processedFileIds.has(file.file_id),
+        ),
+      ];
     } else {
       agentScopedContextPromise = startAgentScopedContext();
     }
@@ -4752,6 +4817,7 @@ class AgentClient extends BaseClient {
 
       const nativeWorkspaces = await prepareNativeOpenAIWorkspaces({
         agents: [this.options.agent, ...(this.agentConfigs?.values() ?? [])],
+        documentInputs: this.isCompactionTurn() ? undefined : this.documentInputs,
         container: {
           userId: this.options.req.user.id,
           tenantId: this.options.req.user.tenantId,
@@ -4976,6 +5042,14 @@ class AgentClient extends BaseClient {
         tokenCounter,
       }));
 
+      if (nativeWorkspaces.documents) {
+        ({ messages: initialMessages, indexTokenCountMap } = nativeWorkspaces.documents.attach({
+          messages: initialMessages,
+          indexTokenCountMap,
+          tokenCounter,
+        }));
+      }
+
       const memoryMessages =
         this.processMemory && this.memoryPayload && !isCompactionTurn
           ? formatAgentMessages(
@@ -5161,7 +5235,7 @@ class AgentClient extends BaseClient {
           summarizationConfig: appConfig?.summarization,
           summarizeOnly: this.isCompactionTurn(),
           appConfig,
-          tokenCounter,
+          tokenCounter: nativeWorkspaces.documents?.wrapTokenCounter(tokenCounter) ?? tokenCounter,
           /** Bills subagent child-run model calls — foreground usage joins
            *  the parent batch, while detached usage is recorded per call and
            *  persisted with its child result because it may outlive this turn.
@@ -5854,6 +5928,12 @@ class AgentClient extends BaseClient {
       wrapResumeLazyAttachmentValidation(agents);
       const nativeWorkspaces = await prepareNativeOpenAIWorkspaces({
         agents: rootAgents,
+        documentInputs: prepareOnDemandDocumentInputs({
+          config: AgentClient.prototype.getOnDemandFileConfig.call(this),
+          currentFiles: [],
+          historyRows: storedMessages,
+          historyHeadMessageId: this.parentMessageId,
+        }),
         container: {
           userId: this.options.req.user.id,
           tenantId: this.options.req.user.tenantId,
@@ -6002,7 +6082,7 @@ class AgentClient extends BaseClient {
         tenantId: resolveRequestTenantId(this.options.req ?? {}),
         summarizationConfig: appConfig?.summarization,
         appConfig,
-        tokenCounter,
+        tokenCounter: nativeWorkspaces.documents?.wrapTokenCounter(tokenCounter) ?? tokenCounter,
         subagentUsageSink: createSubagentUsageSink(
           this.collectedUsage,
           this.buildSubagentUsageEmitter(appConfig),

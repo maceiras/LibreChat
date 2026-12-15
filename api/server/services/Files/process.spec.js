@@ -133,7 +133,16 @@ jest.mock('@librechat/api', () => {
     MAX_STORED_EXTRACTED_TEXT_BYTES: 15 * 1024 * 1024,
     processAudioFile: jest.fn(),
     extractInspectableFileText: jest.fn(async ({ extract }) => extract()),
+    extractOnDemandUpload: jest.fn(async () => undefined),
     assertExtractedTextInspectable: jest.fn(),
+    getOnDemandText: jest.fn((index) =>
+      index.segments.map((segment) => `[${segment.reference}]\n${segment.text}`).join('\n\n'),
+    ),
+    getOnDemandFallbackDeliveryPath: jest.fn((index, previousPath) =>
+      index.format === 'pdf' && (index.pageCount == null || index.pageCount >= 10)
+        ? 'text'
+        : previousPath,
+    ),
     getUploadExtractedTextPlan,
     UPLOAD_EXTRACTED_TEXT_PLANS,
     getFileExtractionLogDetails,
@@ -365,6 +374,7 @@ const {
   extractFileContent,
   processAudioFile,
   extractInspectableFileText,
+  extractOnDemandUpload,
   assertExtractedTextInspectable,
   contentFilterBlockResponse,
   createCodeApiRateLimitBudget,
@@ -562,6 +572,68 @@ describe('processAgentFileUpload', () => {
       source: 'file',
       field: 'extracted_text',
     };
+
+    it('stores one private on-demand index without duplicating its extracted text', async () => {
+      const index = {
+        version: '1',
+        fileId: 'file-uuid-123',
+        filename: 'upload.pdf',
+        mimeType: PDF_MIME,
+        format: 'pdf',
+        bytes: 128,
+        estimatedTokens: 4,
+        textAvailable: true,
+        originalAvailable: true,
+        pageCount: 12,
+        truncated: false,
+        segments: [
+          {
+            id: 'file-uuid-123:1',
+            order: 1,
+            reference: 'page 1',
+            text: 'indexed private text',
+            estimatedTokens: 4,
+            locator: { kind: 'page', page: 1 },
+          },
+        ],
+        outline: [],
+        warnings: [],
+      };
+      extractOnDemandUpload.mockResolvedValueOnce(index);
+      const storageUpload = setupStoredFileUpload({ bytes: 128, filename: 'upload.pdf' });
+      const req = makeReq({ filters });
+      req.file.originalname = 'upload.pdf';
+      req.onDemandUpload = { config: {}, format: 'pdf' };
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: {
+          agent_id: 'agent-abc',
+          file_id: 'file-uuid-123',
+          message_file: 'true',
+          tool_resource: EToolResources.context,
+        },
+      });
+
+      expect(extractFileContent).toHaveBeenCalledWith({
+        extractedText: '[page 1]\nindexed private text',
+      });
+      expect(storageUpload).toHaveBeenCalledTimes(1);
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          onDemand: index,
+          llmDeliveryPath: 'text',
+          metadata: {
+            destinationChosen: false,
+            onDemand: true,
+            pageCount: 12,
+          },
+        }),
+        true,
+      );
+      expect(db.createFile.mock.calls[0][0]).not.toHaveProperty('text');
+    });
 
     it('blocks extracted document text before agent-resource and file persistence', async () => {
       inspectContent.mockReturnValueOnce(extractedTextFinding);

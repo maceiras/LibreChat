@@ -1,5 +1,6 @@
 import { Document, Types } from 'mongoose';
 import type {
+  DocumentIndex,
   CodeEnvRef,
   CodeEnvRefMap,
   FileContext,
@@ -259,11 +260,17 @@ export interface IMongoFile extends Omit<Document, 'model'> {
     searchDestination?: boolean;
     /** The user named this destination, so absent ones were declined. */
     destinationChosen?: boolean;
+    /** The original has a private local index available to trusted readers. */
+    onDemand?: boolean;
+    /** Non-sensitive PDF page count used to preserve large-document routing. */
+    pageCount?: number;
     /** The type the delivery route was resolved against, when conversion changed it. */
     routingMimeType?: string;
     /** Copies placed in attached workspaces. */
     workspaceImports?: TFileWorkspaceImports;
   };
+  /** Private extracted index. Mongoose omits it unless a trusted reader selects `+onDemand`. */
+  onDemand?: DocumentIndex;
   /** Upload-time inference, not a durable contract. See the schema field for why. */
   llmDeliveryPath?: string;
   expiresAt?: Date;

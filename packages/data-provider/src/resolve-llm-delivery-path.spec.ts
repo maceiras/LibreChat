@@ -1122,3 +1122,23 @@ describe('retained code destination', () => {
     expect(hasToolResourceDestination(file, EToolResources.file_search)).toBe(false);
   });
 });
+
+it('keeps indexed PDF page protection through re-resolution against a native provider', () => {
+  const routing = { endpoint: 'openAI', useResponsesApi: true };
+  const pdf = { type: 'application/pdf', llmDeliveryPath: 'text' };
+  for (const pageCount of [10, 53, undefined]) {
+    expect(
+      resolveStoredTurnPath(routing, { ...pdf, metadata: { onDemand: true, pageCount } }),
+    ).toBe('text');
+  }
+  expect(
+    resolveStoredTurnPath(routing, { ...pdf, metadata: { onDemand: true, pageCount: 9 } }),
+  ).toBe('provider');
+  expect(
+    resolveStoredTurnPath(routing, {
+      ...pdf,
+      llmDeliveryPath: 'provider',
+      metadata: { onDemand: true, pageCount: 20, destinationChosen: true },
+    }),
+  ).toBe('provider');
+});

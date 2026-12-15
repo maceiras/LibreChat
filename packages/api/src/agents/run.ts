@@ -155,6 +155,7 @@ import { getCustomEndpointConfig } from '~/app/config';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
 import { PREPARE_WORKSPACE } from './preparation';
+import { PROVIDE_FILES } from './documents/tool';
 import { isUserProvided } from '~/utils/common';
 
 /** Expected shape of JSON tool search results */
@@ -3313,6 +3314,7 @@ export async function createRun({
       excludeToolNames: [
         // Claim a session and stage files only once the full selection is final.
         PREPARE_WORKSPACE,
+        PROVIDE_FILES,
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
         Constants.EXECUTE_CODE,

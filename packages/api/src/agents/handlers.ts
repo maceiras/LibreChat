@@ -64,6 +64,7 @@ import type { WorkspaceEditMatching } from '~/code/edits';
 import type { CodeExecutionContext } from './execution';
 import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
+import type { DocumentReader } from './documents/tool';
 import type { RunFileSession } from './files/session';
 import type { ServerRequest } from '~/types';
 import type { TextEdit } from './edits';
@@ -164,6 +165,7 @@ import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
+import { PROVIDE_FILES } from './documents/tool';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
@@ -291,6 +293,7 @@ export function createOwnedToolEndHandler(
 }
 
 export interface ToolExecuteOptions {
+  getDocumentReader?: (agentId?: string) => DocumentReader | undefined;
   /** Stages deployment-skill resources in an OpenAI-hosted Code Interpreter workspace. */
   primeOpenAISkill?: (
     skill: PrimeSkillFilesParams['skill'],
@@ -5846,8 +5849,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               ? await provisionFiles(toolNames, agentId, runSignal, executionContext)
               : undefined;
 
+            const documentReader = !executionContext?.ancestry?.length
+              ? options.getDocumentReader?.(agentId)
+              : undefined;
             const { loadedTools, configurable: toolConfigurable } = await loadTools(
-              toolNames,
+              documentReader ? toolNames.filter((name) => name !== PROVIDE_FILES) : toolNames,
               agentId,
               sourceConfigurable,
               callerCapabilityProjection,
@@ -7413,6 +7419,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   }
                   let sandboxReadSucceeded = false;
                   if (
+                    (tc.name === PROVIDE_FILES && documentReader) ||
                     tc.name === Constants.SKILL_TOOL ||
                     tc.name === Constants.READ_FILE ||
                     tc.name === SEARCH_WORKSPACE_TOOL_NAME ||
@@ -7429,6 +7436,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       handlerResult = await observeToolExecution(
                         toolTelemetryIdentity(tc, 'foreground'),
                         async () => {
+                          if (tc.name === PROVIDE_FILES && documentReader) {
+                            return documentReader(tc, runSignal);
+                          }
                           if (tc.name === Constants.SKILL_TOOL) {
                             return handleSkillToolCall(
                               tc,

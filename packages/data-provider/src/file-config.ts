@@ -3,6 +3,7 @@ import type { EndpointFileConfig, FileConfig, RegexLike } from './types/files';
 import type { ResponsesApiRouting } from './types';
 import { EModelEndpoint, isAgentsEndpoint, isDocumentSupportedProvider } from './schemas';
 import { gpt6Tier, gpt6Release, gptPointReleaseFamily } from './families';
+import { onDemandFileSchema } from './onDemand';
 import { normalizeEndpointName } from './utils';
 
 /** Parallel storage deletions during rollback of a failed skill archive import. */
@@ -677,6 +678,7 @@ const codeInterpreterOutputSchema = z.object({
 });
 
 export const fileConfigSchema = z.object({
+  onDemand: onDemandFileSchema.optional(),
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
   /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
@@ -1303,6 +1305,10 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
   };
   if (!dynamic) {
     return mergedConfig;
+  }
+
+  if (dynamic.onDemand !== undefined) {
+    mergedConfig.onDemand = dynamic.onDemand;
   }
 
   if (dynamic.retainedFileCleanup !== undefined) {

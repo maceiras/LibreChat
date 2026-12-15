@@ -10,6 +10,7 @@ import type { ToolExecuteOptions } from './handlers';
 import type { ServerRequest } from '~/types';
 import { prepareCommonsTools, hasWorkspaceCollision, registerWorkspaceDefinition } from './commons';
 import { createWorkspaceTool, deferInterpreter, workspaceDefinition } from './preparation';
+import { createDocumentResources } from './documents/resources';
 import { createOpenAISkillResourcePrimer } from './bundles';
 import { extractInvokedSkillsFromPayload } from './run';
 
@@ -41,7 +42,7 @@ interface NativeResourcePreparation {
   signal: AbortSignal;
 }
 
-export interface OpenAIResources {
+export interface OpenAIResources extends Partial<ReturnType<typeof createDocumentResources>> {
   primeSkill: NonNullable<ToolExecuteOptions['primeOpenAISkill']>;
   loadTools: (toolNames: string[], agentId?: string) => DynamicStructuredTool[];
   prepare: (options: NativeResourcePreparation) => Promise<string>;
@@ -84,6 +85,7 @@ export function createOpenAIResources(deps: NativeResourceDependencies): OpenAIR
   };
 
   return {
+    ...createDocumentResources(deps),
     primeSkill,
     loadTools(toolNames, agentId) {
       const tools = agentId ? workspaces.get(agentId)?.tools : undefined;

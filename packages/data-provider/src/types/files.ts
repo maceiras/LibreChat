@@ -1,3 +1,4 @@
+import type { OnDemandFileConfig, OnDemandFileInput } from '../onDemand';
 import type { TDefaultLLMDeliveryPathConfig } from '../file-config';
 import type { CodeEnvRef, CodeEnvRefMap } from '../codeEnvRef';
 import { EToolResources } from './tools';
@@ -60,6 +61,7 @@ export type EndpointFileConfig = {
 };
 
 export type FileConfig = {
+  onDemand?: OnDemandFileConfig;
   /** Enable after all replicas and rollback targets support retained file destinations. */
   retainedFileCleanup?: boolean;
   deletionRetryLimit?: number;
@@ -116,6 +118,7 @@ export type FileConfig = {
 };
 
 export type FileConfigInput = {
+  onDemand?: OnDemandFileInput;
   /** Fail closed on embedded-file deletion until marker-aware readers are deployed. */
   retainedFileCleanup?: boolean;
   deletionRetryLimit?: number;
@@ -266,6 +269,10 @@ export type TFile = {
     codeDestination?: boolean;
     /** The user named this destination, so absent ones were declined. */
     destinationChosen?: boolean;
+    /** The original has a private local index available to trusted readers. */
+    onDemand?: boolean;
+    /** Non-sensitive PDF page count used to preserve large-document routing. */
+    pageCount?: number;
     /** The type the delivery route was resolved against, when conversion changed it. */
     routingMimeType?: string;
     /** Copies already placed in attached workspaces; see `TFileWorkspaceImports`. */

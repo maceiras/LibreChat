@@ -10,6 +10,7 @@ import {
 import type { IMongoFile } from '@librechat/data-schemas';
 import type {
   DocumentBlock,
+  OpenAIInputFileBlock,
   AnthropicDocumentBlock,
   StrategyFunctions,
   DocumentResult,
@@ -175,6 +176,14 @@ function usesAnthropicDocumentCapabilities(provider: Providers, model?: string):
   );
 }
 
+export function responsesFileBlock(
+  filename: string,
+  mimeType: string,
+  content: string,
+): OpenAIInputFileBlock {
+  return { type: 'input_file' as const, filename, file_data: `data:${mimeType};base64,${content}` };
+}
+
 /**
  * Formats a base64-encoded document into the appropriate provider-specific block.
  * Returns `null` when the provider has no matching handler.
@@ -230,11 +239,7 @@ function formatDocumentBlock(
   }
 
   if (useResponsesApi) {
-    return {
-      type: 'input_file',
-      filename: resolvedFilename,
-      file_data: `data:${mimeType};base64,${content}`,
-    };
+    return responsesFileBlock(resolvedFilename, mimeType, content);
   }
 
   if (isOpenAILikeProvider(provider) && provider !== Providers.AZURE) {

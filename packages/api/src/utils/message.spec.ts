@@ -16,6 +16,18 @@ import {
 const NO_PARENT = Constants.NO_PARENT as string;
 
 describe('sanitizeFileForTransmit', () => {
+  it('never stores or transmits a private index even when an internal lookup selected it', () => {
+    const file = {
+      file_id: 'f1',
+      filename: 'private.pdf',
+      onDemand: { segments: [{ text: 'private' }] },
+    };
+    expect(buildMessageFiles([{ file_id: file.file_id }], [file])).toEqual([
+      { file_id: 'f1', filename: 'private.pdf' },
+    ]);
+    expect(file.onDemand.segments).toHaveLength(1);
+  });
+
   it('should remove text field from file', () => {
     const file = {
       file_id: 'test-123',

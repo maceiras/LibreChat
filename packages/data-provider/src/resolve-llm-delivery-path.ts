@@ -16,6 +16,7 @@ import {
   isMediaSupportedProvider,
   isDocumentSupportedProvider,
 } from './schemas';
+import { PDF_TEXT_FROM_PAGE_COUNT } from './onDemand';
 import { normalizeEndpointName } from './utils';
 import { EToolResources } from './types/tools';
 import { getCodeEnvRefs } from './codeEnvRef';
@@ -431,6 +432,8 @@ export interface TurnDeliveryFile {
     | ({
         routingMimeType?: string;
         destinationChosen?: boolean;
+        onDemand?: boolean;
+        pageCount?: number;
         /** Vector namespaces holding this file, written as each embedding succeeds. */
         embeddedEntities?: string[];
         /** Chosen search destination, including while its vectors await repair. */
@@ -470,6 +473,16 @@ export function resolveTurnLLMDeliveryPath(
   file: TurnDeliveryFile,
   consumers?: TurnFileConsumers,
 ): TDefaultLLMDeliveryPath | undefined {
+  // A later endpoint can re-resolve an inferred path after fallback materialization.
+  // Never promote a large indexed PDF to a whole-file upload during that second pass.
+  if (
+    file.type === 'application/pdf' &&
+    file.metadata?.onDemand === true &&
+    file.metadata.destinationChosen !== true &&
+    (file.metadata.pageCount == null || file.metadata.pageCount >= PDF_TEXT_FROM_PAGE_COUNT)
+  ) {
+    return 'text';
+  }
   if (routing == null || !hasInferredLLMDeliveryPath(file)) {
     return isLLMDeliveryPath(file.llmDeliveryPath) ? file.llmDeliveryPath : undefined;
   }

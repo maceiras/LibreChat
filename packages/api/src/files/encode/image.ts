@@ -238,7 +238,7 @@ export async function encodeAndFormatImages(
       }
     }
 
-    const url = isURL ? imageContent : `data:${mediaType};base64,${imageContent}`;
+    const url = isURL ? imageContent : imageDataUrl(mediaType, imageContent);
     if (mode === VisionModes.agents) {
       result.image_urls.push({ type: ContentTypes.IMAGE_URL, image_url: { url, detail } });
     } else if (effectiveEndpoint === EModelEndpoint.google && mode === VisionModes.generative) {
@@ -258,4 +258,8 @@ export async function encodeAndFormatImages(
     }
   }
   return result;
+}
+
+export function imageDataUrl(mimeType: string, base64: string): string {
+  return `data:${mimeType};base64,${base64}`;
 }

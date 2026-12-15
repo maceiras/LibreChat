@@ -1,3 +1,10 @@
+jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
+  materializeOnDemandFallback: jest.requireActual(
+    '../../../../packages/api/src/files/upload/onDemand',
+  ).materializeOnDemandFallback,
+}));
+
 const { Constants, ContentTypes, EModelEndpoint } = require('librechat-data-provider');
 const BaseClientClass = require('../BaseClient');
 const {
@@ -3231,6 +3238,9 @@ describe('BaseClient', () => {
       });
       TestClient.processAttachments = jest.fn(async (_message, files) => files);
       TestClient.assertHistoricalAttachmentLimits = undefined;
+      TestClient.isHistoricalOnDemandFile = undefined;
+      TestClient.shouldSuppressHistoricalFileContext = undefined;
+      TestClient.shouldMaterializeOnDemandFallback = undefined;
       TestClient.checkVisionRequest = jest.fn();
     });
 
@@ -3434,6 +3444,210 @@ describe('BaseClient', () => {
       expect(message.attachments).toBeUndefined();
       expect(JSON.stringify(message)).not.toContain('victim');
       expect(JSON.stringify(message)).not.toContain('forged owner text');
+    });
+
+    test('materializes a disabled on-demand index only in the owner-scoped turn copy', async () => {
+      const indexedPdf = {
+        ...ownerFile,
+        filename: 'indexed.pdf',
+        type: 'application/pdf',
+        llmDeliveryPath: 'provider',
+        metadata: { destinationChosen: false, onDemand: true, pageCount: 12 },
+        onDemand: {
+          version: '1',
+          fileId: ownerFile.file_id,
+          filename: 'indexed.pdf',
+          mimeType: 'application/pdf',
+          format: 'pdf',
+          bytes: 100,
+          estimatedTokens: 4,
+          textAvailable: true,
+          originalAvailable: true,
+          pageCount: 12,
+          truncated: false,
+          segments: [
+            {
+              id: `${ownerFile.file_id}:1`,
+              order: 1,
+              reference: 'page 1',
+              text: 'private indexed text',
+              estimatedTokens: 4,
+              locator: { kind: 'page', page: 1 },
+            },
+          ],
+          outline: [],
+          warnings: [],
+        },
+      };
+      getFiles.mockResolvedValueOnce([indexedPdf]);
+      TestClient.shouldMaterializeOnDemandFallback = jest.fn(() => true);
+
+      const [message] = await TestClient.addPreviousAttachments([
+        { messageId: 'msg-indexed', files: [{ file_id: ownerFile.file_id }] },
+      ]);
+
+      expect(getFiles).toHaveBeenCalledWith(
+        {
+          file_id: { $in: [ownerFile.file_id] },
+          user: 'user-1',
+          tenantId: 'tenant-a',
+        },
+        {},
+        '+onDemand',
+      );
+      const fallback = TestClient.authorizedHistoricalFiles.get(ownerFile.file_id);
+      expect(fallback).toEqual(
+        expect.objectContaining({
+          text: '[page 1]\nprivate indexed text',
+          llmDeliveryPath: 'text',
+        }),
+      );
+      expect(fallback).not.toHaveProperty('onDemand');
+      expect(message.fileContext).toBe('[page 1]\nprivate indexed text');
+    });
+
+    test('materializes only the disabled format while another format remains on-demand', async () => {
+      const pdf = {
+        ...ownerFile,
+        file_id: 'historical-pdf',
+        filename: 'historical.pdf',
+        type: 'application/pdf',
+        llmDeliveryPath: 'provider',
+        metadata: { destinationChosen: false, onDemand: true, pageCount: 12 },
+      };
+      const image = {
+        ...ownerFile,
+        file_id: 'historical-image',
+        filename: 'historical.png',
+        type: 'image/png',
+        llmDeliveryPath: 'provider',
+        metadata: { destinationChosen: false, onDemand: true },
+      };
+      const indexedPdf = {
+        ...pdf,
+        onDemand: {
+          version: '1',
+          fileId: pdf.file_id,
+          filename: pdf.filename,
+          mimeType: pdf.type,
+          format: 'pdf',
+          bytes: 100,
+          estimatedTokens: 4,
+          textAvailable: true,
+          originalAvailable: true,
+          pageCount: 12,
+          truncated: false,
+          segments: [
+            {
+              id: `${pdf.file_id}:1`,
+              order: 1,
+              reference: 'page 1',
+              text: 'disabled PDF format fallback',
+              estimatedTokens: 4,
+              locator: { kind: 'page', page: 1 },
+            },
+          ],
+          outline: [],
+          warnings: [],
+        },
+      };
+      getFiles.mockResolvedValueOnce([pdf, image]).mockResolvedValueOnce([indexedPdf]);
+      TestClient.shouldSuppressHistoricalFileContext = jest.fn(() => true);
+      TestClient.isHistoricalOnDemandFile = jest.fn((file) => file?.type === 'image/png');
+      TestClient.shouldMaterializeOnDemandFallback = jest.fn((file) =>
+        file == null ? false : file.metadata?.onDemand === true && file.type === 'application/pdf',
+      );
+
+      const [message] = await TestClient.addPreviousAttachments([
+        {
+          messageId: 'msg-partial-format',
+          files: [{ file_id: pdf.file_id }, { file_id: image.file_id }],
+        },
+      ]);
+
+      expect(getFiles).toHaveBeenNthCalledWith(
+        1,
+        {
+          file_id: { $in: [pdf.file_id, image.file_id] },
+          user: 'user-1',
+          tenantId: 'tenant-a',
+        },
+        {},
+        {},
+      );
+      expect(getFiles).toHaveBeenNthCalledWith(
+        2,
+        {
+          file_id: { $in: [pdf.file_id] },
+          user: 'user-1',
+          tenantId: 'tenant-a',
+        },
+        {},
+        '+onDemand',
+      );
+      expect(TestClient.authorizedHistoricalFiles.get(pdf.file_id)).toEqual(
+        expect.objectContaining({
+          text: '[page 1]\ndisabled PDF format fallback',
+          llmDeliveryPath: 'text',
+        }),
+      );
+      expect(TestClient.authorizedHistoricalFiles.get(image.file_id)).not.toHaveProperty(
+        'onDemand',
+      );
+      expect(TestClient.addFileContextToMessage).toHaveBeenCalledWith(message, [
+        expect.objectContaining({ file_id: pdf.file_id }),
+      ]);
+    });
+
+    test('rehydrates the current fallback after its turn delivery path was resolved', async () => {
+      const current = {
+        ...ownerFile,
+        filename: 'current.pdf',
+        type: 'application/pdf',
+        llmDeliveryPath: 'provider',
+        metadata: { destinationChosen: false, onDemand: true, pageCount: 1 },
+      };
+      getFiles.mockResolvedValueOnce([
+        {
+          ...current,
+          llmDeliveryPath: 'text',
+          onDemand: {
+            version: '1',
+            fileId: ownerFile.file_id,
+            filename: 'current.pdf',
+            mimeType: 'application/pdf',
+            format: 'pdf',
+            bytes: 100,
+            estimatedTokens: 2,
+            textAvailable: true,
+            originalAvailable: true,
+            pageCount: 1,
+            truncated: false,
+            segments: [
+              {
+                id: `${ownerFile.file_id}:1`,
+                order: 1,
+                reference: 'page 1',
+                text: 'current fallback',
+                estimatedTokens: 2,
+                locator: { kind: 'page', page: 1 },
+              },
+            ],
+            outline: [],
+            warnings: [],
+          },
+        },
+      ]);
+
+      const [fallback] = await TestClient.materializeCurrentOnDemandFallbacks([current]);
+
+      expect(fallback).toEqual(
+        expect.objectContaining({
+          text: '[page 1]\ncurrent fallback',
+          llmDeliveryPath: 'provider',
+        }),
+      );
+      expect(fallback).not.toHaveProperty('onDemand');
     });
 
     test('hydrates files referenced by non-steer provider content parts', async () => {
@@ -3705,6 +3919,151 @@ describe('BaseClient', () => {
       expect(TestClient.addFileContextToMessage).not.toHaveBeenCalled();
       expect(TestClient.processAttachments).not.toHaveBeenCalled();
       expect(message.files).toEqual([expect.objectContaining({ file_id: modelFile.file_id })]);
+    });
+
+    test('retains managed historical refs without admitting or replaying their contents', async () => {
+      const managedFile = { ...ownerFile, metadata: { destinationChosen: false } };
+      getFiles.mockResolvedValueOnce([managedFile]);
+      TestClient.isHistoricalOnDemandFile = jest.fn((file) => file.file_id === managedFile.file_id);
+      TestClient.shouldSuppressHistoricalFileContext = jest.fn(() => true);
+      TestClient.assertHistoricalAttachmentLimits = jest.fn(async (files) => files);
+
+      const [message] = await TestClient.addPreviousAttachments([
+        {
+          messageId: 'msg-managed',
+          files: [{ file_id: managedFile.file_id, filename: 'forged.txt' }],
+          fileContext: 'stale extracted text',
+        },
+      ]);
+
+      expect(TestClient.assertHistoricalAttachmentLimits).toHaveBeenCalledWith([]);
+      expect(TestClient.addFileContextToMessage).not.toHaveBeenCalled();
+      expect(TestClient.processAttachments).not.toHaveBeenCalled();
+      expect(message.fileContext).toBeUndefined();
+      expect(message.files).toEqual([
+        expect.objectContaining({ file_id: managedFile.file_id, filename: ownerFile.filename }),
+      ]);
+      expect(TestClient.authorizedHistoricalFiles.get(managedFile.file_id)).toEqual(managedFile);
+    });
+
+    test('removes retained fileContext when replay is disabled for on-demand history', async () => {
+      TestClient.options.resendFiles = false;
+      TestClient.shouldSuppressHistoricalFileContext = jest.fn(() => true);
+      TestClient.isHistoricalOnDemandFile = jest.fn((file) => file.file_id === 'managed-history');
+
+      const [message] = await TestClient.addPreviousAttachments([
+        {
+          messageId: 'msg-managed-context',
+          files: [
+            {
+              file_id: 'managed-history',
+              filename: 'managed.pdf',
+              type: 'application/pdf',
+              metadata: { destinationChosen: false },
+            },
+          ],
+          fileContext: 'old extracted text',
+        },
+      ]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(getFiles).toHaveBeenCalledWith(
+        {
+          file_id: { $in: ['managed-history'] },
+          user: 'user-1',
+          tenantId: 'tenant-a',
+        },
+        {},
+        {},
+      );
+    });
+
+    test('owner-rehydrates a legacy partial ref before suppressing retained fileContext', async () => {
+      TestClient.options.resendFiles = false;
+      TestClient.shouldSuppressHistoricalFileContext = jest.fn(() => true);
+      TestClient.isHistoricalOnDemandFile = jest.fn(
+        (file) => file.type === 'application/pdf' && file.metadata?.destinationChosen !== true,
+      );
+      getFiles.mockResolvedValueOnce([
+        {
+          ...ownerFile,
+          file_id: 'legacy-managed-history',
+          filename: 'legacy.pdf',
+          type: 'application/pdf',
+          metadata: { destinationChosen: false },
+        },
+      ]);
+
+      const [message] = await TestClient.addPreviousAttachments([
+        {
+          messageId: 'msg-legacy-managed-context',
+          files: [{ file_id: 'legacy-managed-history' }],
+          fileContext: 'legacy extracted text',
+        },
+      ]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(getFiles).toHaveBeenCalledWith(
+        {
+          file_id: { $in: ['legacy-managed-history'] },
+          user: 'user-1',
+          tenantId: 'tenant-a',
+        },
+        {},
+        {},
+      );
+    });
+
+    test('preserves explicit retained fileContext when on-demand replay is disabled', async () => {
+      TestClient.options.resendFiles = false;
+      TestClient.shouldSuppressHistoricalFileContext = jest.fn(() => true);
+      TestClient.isHistoricalOnDemandFile = jest.fn(() => false);
+
+      const [message] = await TestClient.addPreviousAttachments([
+        {
+          messageId: 'msg-explicit-context',
+          files: [{ file_id: 'explicit-history', metadata: { destinationChosen: true } }],
+          fileContext: 'explicit extracted text',
+        },
+      ]);
+
+      expect(message.fileContext).toBe('explicit extracted text');
+      expect(getFiles).not.toHaveBeenCalled();
+    });
+
+    test('rebuilds only explicit context when a retained message mixes managed files', async () => {
+      TestClient.options.resendFiles = false;
+      TestClient.shouldSuppressHistoricalFileContext = jest.fn(() => true);
+      TestClient.isHistoricalOnDemandFile = jest.fn(
+        (file) => file.type === 'application/pdf' && file.metadata?.destinationChosen !== true,
+      );
+      const managed = {
+        ...ownerFile,
+        file_id: 'mixed-managed',
+        filename: 'managed.pdf',
+        type: 'application/pdf',
+        metadata: { destinationChosen: false },
+      };
+      const explicit = {
+        ...ownerFile,
+        file_id: 'mixed-explicit',
+        filename: 'explicit.txt',
+        type: 'text/plain',
+        text: 'explicit canonical text',
+        metadata: { destinationChosen: true },
+      };
+      getFiles.mockResolvedValueOnce([managed, explicit]);
+
+      const [message] = await TestClient.addPreviousAttachments([
+        {
+          messageId: 'msg-mixed-context',
+          files: [managed, explicit],
+          fileContext: 'managed text\nexplicit stale text',
+        },
+      ]);
+
+      expect(TestClient.addFileContextToMessage).toHaveBeenCalledWith(message, [explicit]);
+      expect(message.fileContext).toBe('explicit canonical text');
     });
 
     test('includes nested steer file references in historical admission', async () => {

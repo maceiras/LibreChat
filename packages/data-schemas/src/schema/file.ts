@@ -1,6 +1,10 @@
 import mongoose, { Schema } from 'mongoose';
 import { FileContext, FileSources } from 'librechat-data-provider';
-import type { RunFileProvenance, CodeOutputProvenance } from 'librechat-data-provider';
+import type {
+  DocumentIndex,
+  RunFileProvenance,
+  CodeOutputProvenance,
+} from 'librechat-data-provider';
 import type { IMongoFile } from '~/types';
 import { codeEnvRefMapSchema, codeEnvRefSchema } from './codeEnvRef';
 
@@ -208,6 +212,17 @@ const file: Schema<IMongoFile> = new Schema(
         type: Boolean,
         default: undefined,
       },
+      /** Indicates that a private index exists without exposing any extracted content. */
+      onDemand: {
+        type: Boolean,
+        default: undefined,
+      },
+      /** Used to preserve the existing large-PDF route if on-demand reading is disabled. */
+      pageCount: {
+        type: Number,
+        min: 1,
+        default: undefined,
+      },
       /** The type the delivery route was resolved against, kept when conversion changes
        *  the stored type so a later resolution asks the same question. */
       routingMimeType: {
@@ -222,6 +237,14 @@ const file: Schema<IMongoFile> = new Schema(
         default: undefined,
       },
     },
+    /** Private extraction for on-demand file reading. It is deliberately excluded from
+     * ordinary file queries and API serialization because it can contain the document's
+     * full text. Internal readers must explicitly select `+onDemand`. */
+    onDemand: {
+      type: Schema.Types.Mixed,
+      default: undefined,
+      select: false,
+    } as mongoose.SchemaDefinitionProperty<DocumentIndex>,
     llmDeliveryPath: {
       /* What upload time inferred about delivery, from the endpoint and MIME type it saw.
        * Not a contract: the executing agent, its provider and its tools are all decided

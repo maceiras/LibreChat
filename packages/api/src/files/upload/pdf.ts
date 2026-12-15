@@ -1,7 +1,11 @@
 import { Worker } from 'node:worker_threads';
-import { EToolResources, isAssistantsEndpoint, isMessageFileUpload } from 'librechat-data-provider';
+import {
+  PDF_TEXT_FROM_PAGE_COUNT,
+  EToolResources,
+  isAssistantsEndpoint,
+  isMessageFileUpload,
+} from 'librechat-data-provider';
 
-const TEXT_FROM_PAGE_COUNT = 10;
 const COUNT_TIMEOUT_MS = 15_000;
 const PRESERVED_TOOL_RESOURCES = new Set<string>([
   EToolResources.context,
@@ -100,7 +104,7 @@ export async function applyPdfPageRouting({
   }
 
   const pages = await countPdfPages(req.file.path);
-  if (pages < TEXT_FROM_PAGE_COUNT) {
+  if (pages < PDF_TEXT_FROM_PAGE_COUNT) {
     return false;
   }
 

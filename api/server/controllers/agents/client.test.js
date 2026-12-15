@@ -276,6 +276,7 @@ jest.mock('@librechat/agents', () => ({
 
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
+  ...jest.requireActual('../../../../packages/api/src/agents/catalog'),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   checkAccess: jest.fn(),
   createRun: (...args) => mockCreateRun(...args),
@@ -336,6 +337,24 @@ describe('AgentClient - event actor history adapter', () => {
     await expect(client.loadHistory('conversation-1', 'message-1')).resolves.toEqual([]);
     expect(loadHistory).not.toHaveBeenCalled();
     loadHistory.mockRestore();
+  });
+
+  it('keeps ordinary on-demand file injection disabled for event actors', () => {
+    const client = Object.create(AgentClient.prototype);
+    client.eventActorInvocationId = 'event-invocation';
+    client.options = {
+      agent: { deliveryRouting: { endpoint: 'AutoLLM' } },
+      req: {
+        config: {
+          fileConfig: {
+            onDemand: { enabled: true, endpoints: ['AutoLLM'] },
+          },
+        },
+      },
+    };
+
+    expect(client.getOnDemandFileConfig()).toBeUndefined();
+    expect(client.shouldSuppressHistoricalFileContext()).toBe(false);
   });
 
   it('delegates rebuilt continuation to the existing durable history loader', async () => {
@@ -6450,6 +6469,63 @@ describe('AgentClient - titleConvo', () => {
 
       expect(client.addFileContextToMessage).not.toHaveBeenCalled();
       expect(client.processAttachments).not.toHaveBeenCalled();
+    });
+
+    it('catalogs current managed documents without replaying them and keeps current images inline', async () => {
+      mockReq.config.fileConfig = {
+        onDemand: {
+          enabled: true,
+          endpoints: ['AutoLLM'],
+          formats: ['pdf', 'image'],
+        },
+      };
+      mockAgent.endpoint = 'AutoLLM';
+      mockAgent.deliveryRouting = jest
+        .requireActual('@librechat/api')
+        .resolveTurnDeliveryRouting({ agent: mockAgent, config: mockReq.config });
+      const pdf = {
+        ...makeUploadedFile('current-pdf', 'report.pdf', 'application/pdf'),
+        metadata: { destinationChosen: false },
+      };
+      const image = {
+        ...makeUploadedFile('current-image', 'chart.png', 'image/png'),
+        metadata: { destinationChosen: false },
+      };
+      mockReq.body.files = [{ file_id: pdf.file_id }, { file_id: image.file_id }];
+      client.options.attachments = [pdf, image];
+      client.addFileContextToMessage = jest.fn().mockResolvedValue(undefined);
+      client.processAttachments = jest.fn(async (_message, files) => files);
+
+      await client.buildMessages(
+        [
+          {
+            messageId: 'msg-current-managed',
+            parentMessageId: Constants.NO_PARENT,
+            sender: 'User',
+            role: 'user',
+            text: 'Compare these files.',
+            isCreatedByUser: true,
+          },
+        ],
+        'msg-current-managed',
+        {},
+      );
+
+      expect(client.documentInputs).toEqual({
+        currentFileIds: [pdf.file_id, image.file_id],
+        historicalFileIds: [],
+        query: 'Compare these files.',
+      });
+      expect(client.addFileContextToMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'msg-current-managed' }),
+        [image],
+      );
+      expect(client.processAttachments).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'msg-current-managed' }),
+        [image],
+      );
+      expect(client.message_file_map['msg-current-managed']).toEqual([image]);
+      expect(client.options.attachments).toEqual([image, pdf]);
     });
 
     it('accepts an owner-resolved historical file under fail-closed inspection', async () => {

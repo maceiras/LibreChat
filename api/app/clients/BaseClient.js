@@ -43,6 +43,7 @@ const {
   skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
+  materializeOnDemandFallback,
 } = require('@librechat/api');
 const {
   Constants,
@@ -133,12 +134,12 @@ const buildOwnerFileFilter = (fileIds, user) => {
   return filter;
 };
 
-const getOwnerHistoricalFiles = async (fileIds, user) => {
+const getOwnerHistoricalFiles = async (fileIds, user, includeOnDemand = false) => {
   const fileFilter = buildOwnerFileFilter(fileIds, user);
   if (!fileFilter) {
     return [];
   }
-  return (await db.getFiles(fileFilter, {}, {})) ?? [];
+  return (await db.getFiles(fileFilter, {}, includeOnDemand ? '+onDemand' : {})) ?? [];
 };
 
 const TOOL_ATTACHMENT_KEYS = [
@@ -864,9 +865,27 @@ class BaseClient {
     if (this.options.resendFiles !== false && this.authorizedHistoricalFiles == null) {
       const historicalFileState = collectModelBoundHistoricalFileIdState(modelBoundStoredMessages);
       this.modelBoundHistoricalFileIdsOverflowed ||= historicalFileState.overflowed;
-      const files = this.resolveTurnAttachments(
-        await getOwnerHistoricalFiles(historicalFileState.fileIds, this.options.req?.user),
+      const materializeAll = this.shouldMaterializeOnDemandFallback?.() === true;
+      let files = this.resolveTurnAttachments(
+        await getOwnerHistoricalFiles(
+          historicalFileState.fileIds,
+          this.options.req?.user,
+          materializeAll,
+        ),
       );
+      if (materializeAll) {
+        files = files.map(materializeOnDemandFallback);
+      } else {
+        const fallbackIds = this.getHistoricalOnDemandFallbackIds(files);
+        if (fallbackIds.length > 0) {
+          const indexedFiles = await getOwnerHistoricalFiles(
+            fallbackIds,
+            this.options.req?.user,
+            true,
+          );
+          files = this.materializeHistoricalOnDemandFallbacks(files, indexedFiles);
+        }
+      }
       this.authorizedHistoricalFiles = new Map(
         files
           .filter((file) => typeof file?.file_id === 'string' && file.file_id.length > 0)
@@ -1807,6 +1826,62 @@ class BaseClient {
     });
   }
 
+  /**
+   * Rehydrates only owner-scoped private indexes for the already-authorized current files, then
+   * materializes legacy extracted text after turn routing has settled. The returned copies never
+   * expose the private `onDemand` field and are not persisted.
+   * @param {MongoFile[]} files
+   * @returns {Promise<MongoFile[]>}
+   */
+  async materializeCurrentOnDemandFallbacks(files) {
+    const fallbackIds = (files ?? [])
+      .filter(
+        (file) =>
+          file?.metadata?.onDemand === true &&
+          file?.file_id &&
+          (typeof this.shouldMaterializeOnDemandFallback !== 'function' ||
+            this.shouldMaterializeOnDemandFallback(file) === true),
+      )
+      .map((file) => file.file_id);
+    if (fallbackIds.length === 0) {
+      return files;
+    }
+    const hydrated = await getOwnerHistoricalFiles(fallbackIds, this.options.req?.user, true);
+    const hydratedById = new Map(
+      hydrated.filter((file) => file?.file_id).map((file) => [file.file_id, file]),
+    );
+    return files.map((file) => {
+      const indexed = hydratedById.get(file?.file_id);
+      return indexed?.onDemand == null
+        ? file
+        : materializeOnDemandFallback({ ...file, onDemand: indexed.onDemand });
+    });
+  }
+
+  /** Returns only formats that stopped being managed, without another await on ordinary paths. */
+  getHistoricalOnDemandFallbackIds(files) {
+    if (typeof this.shouldMaterializeOnDemandFallback !== 'function') {
+      return [];
+    }
+    return files
+      .filter((file) => this.shouldMaterializeOnDemandFallback(file) === true)
+      .map((file) => file?.file_id)
+      .filter(Boolean);
+  }
+
+  /** Merges only private indexes fetched for disabled formats into owner-authorized turn copies. */
+  materializeHistoricalOnDemandFallbacks(files, indexedFiles) {
+    const indexesById = new Map(
+      indexedFiles
+        .filter((file) => file?.file_id && file?.onDemand != null)
+        .map((file) => [file.file_id, file.onDemand]),
+    );
+    return files.map((file) => {
+      const onDemand = indexesById.get(file?.file_id);
+      return onDemand == null ? file : materializeOnDemandFallback({ ...file, onDemand });
+    });
+  }
+
   getAttachmentDeliveryPath(file, fileConsumers = this.options.agent?.fileConsumers) {
     return resolveTurnLLMDeliveryPath(this.options.agent?.deliveryRouting, file, fileConsumers);
   }
@@ -1913,7 +1988,67 @@ class BaseClient {
    * @returns {Promise<TMessage[]>}
    */
   async addPreviousAttachments(_messages) {
+    const suppressHistoricalFileContext =
+      typeof this.shouldSuppressHistoricalFileContext === 'function' &&
+      this.shouldSuppressHistoricalFileContext();
+    const hasManagedHistoricalFile = (message, managedFileIds) =>
+      suppressHistoricalFileContext &&
+      Array.isArray(message?.files) &&
+      typeof this.isHistoricalOnDemandFile === 'function' &&
+      message.files.some(
+        (file) =>
+          this.isHistoricalOnDemandFile(file) ||
+          (file?.file_id && managedFileIds?.has(file.file_id)),
+      );
     if (!this.options.resendFiles) {
+      if (suppressHistoricalFileContext) {
+        const candidateFileIds = new Set();
+        let needsCanonicalClassification = false;
+        for (const message of _messages) {
+          for (const file of message?.files ?? []) {
+            if (!file?.file_id) {
+              continue;
+            }
+            candidateFileIds.add(file.file_id);
+            if (
+              this.isHistoricalOnDemandFile(file) ||
+              (file?.metadata?.destinationChosen !== true && !file?.type)
+            ) {
+              needsCanonicalClassification = true;
+            }
+          }
+        }
+        if (needsCanonicalClassification) {
+          const canonicalFiles = this.resolveTurnAttachments(
+            await getOwnerHistoricalFiles([...candidateFileIds], this.options.req?.user),
+          );
+          const canonicalById = new Map(
+            canonicalFiles.filter((file) => file?.file_id).map((file) => [file.file_id, file]),
+          );
+          const managedFileIds = new Set(
+            canonicalFiles
+              .filter((file) => this.isHistoricalOnDemandFile(file))
+              .map((file) => file.file_id),
+          );
+          for (const message of _messages) {
+            if (!hasManagedHistoricalFile(message, managedFileIds)) {
+              continue;
+            }
+            delete message.fileContext;
+            const retainedFiles = (message.files ?? [])
+              .map((file) => canonicalById.get(file?.file_id))
+              .filter(
+                (file) =>
+                  file != null &&
+                  !managedFileIds.has(file.file_id) &&
+                  !this.isHistoricalOnDemandFile(file),
+              );
+            if (retainedFiles.length > 0) {
+              await this.addFileContextToMessage(message, retainedFiles);
+            }
+          }
+        }
+      }
       return _messages;
     }
 
@@ -1931,9 +2066,27 @@ class BaseClient {
     const historicalFileState = collectModelBoundHistoricalFileIdState(_messages);
     this.modelBoundHistoricalFileIdsOverflowed ||= historicalFileState.overflowed;
     const authorizedFilesById = new Map();
-    const files = this.resolveTurnAttachments(
-      await getOwnerHistoricalFiles(historicalFileState.fileIds, this.options.req?.user),
+    const materializeAll = this.shouldMaterializeOnDemandFallback?.() === true;
+    let files = this.resolveTurnAttachments(
+      await getOwnerHistoricalFiles(
+        historicalFileState.fileIds,
+        this.options.req?.user,
+        materializeAll,
+      ),
     );
+    if (materializeAll) {
+      files = files.map(materializeOnDemandFallback);
+    } else {
+      const fallbackIds = this.getHistoricalOnDemandFallbackIds(files);
+      if (fallbackIds.length > 0) {
+        const indexedFiles = await getOwnerHistoricalFiles(
+          fallbackIds,
+          this.options.req?.user,
+          true,
+        );
+        files = this.materializeHistoricalOnDemandFallbacks(files, indexedFiles);
+      }
+    }
     const nonSteerReplayFileIds = collectModelBoundHistoricalFileIdState(
       _messages.map((message) => ({
         files: message.files,
@@ -1965,11 +2118,24 @@ class BaseClient {
     }
     let admittedHistoricalFileIds;
     if (typeof this.assertHistoricalAttachmentLimits === 'function') {
-      const admittedHistoricalFiles = await this.assertHistoricalAttachmentLimits(
-        [...nonSteerReplayFileIds, ...steerReplayFileIds]
-          .map((fileId) => authorizedFilesById.get(fileId))
-          .filter((file) => file != null && isModelBoundAttachmentFile(file)),
-      );
+      const nonSteerReplayFiles = nonSteerReplayFileIds
+        .map((fileId) => authorizedFilesById.get(fileId))
+        .filter(
+          (file) =>
+            file != null &&
+            isModelBoundAttachmentFile(file) &&
+            !(
+              typeof this.isHistoricalOnDemandFile === 'function' &&
+              this.isHistoricalOnDemandFile(file)
+            ),
+        );
+      const steerReplayFiles = steerReplayFileIds
+        .map((fileId) => authorizedFilesById.get(fileId))
+        .filter((file) => file != null && isModelBoundAttachmentFile(file));
+      const admittedHistoricalFiles = await this.assertHistoricalAttachmentLimits([
+        ...nonSteerReplayFiles,
+        ...steerReplayFiles,
+      ]);
       admittedHistoricalFileIds = new Set(
         (admittedHistoricalFiles ?? []).map((file) => file?.file_id).filter(Boolean),
       );
@@ -2005,7 +2171,9 @@ class BaseClient {
         this.message_file_map = {};
       }
 
-      delete message.fileContext;
+      if (message.files || message.attachments) {
+        delete message.fileContext;
+      }
 
       const contextFiles = [];
       if (Array.isArray(message.files)) {
@@ -2016,6 +2184,10 @@ class BaseClient {
           const authorizedFile = authorizedFilesById.get(file.file_id);
           if (
             authorizedFile &&
+            !(
+              typeof this.isHistoricalOnDemandFile === 'function' &&
+              this.isHistoricalOnDemandFile(authorizedFile)
+            ) &&
             (!admittedHistoricalFileIds || admittedHistoricalFileIds.has(file.file_id))
           ) {
             contextFiles.push(authorizedFile);
@@ -2063,6 +2235,9 @@ class BaseClient {
     const promises = [];
 
     for (const message of _messages) {
+      if (hasManagedHistoricalFile(message)) {
+        delete message.fileContext;
+      }
       if (!message.files && !message.attachments) {
         promises.push(message);
         continue;

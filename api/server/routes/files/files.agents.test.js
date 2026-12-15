@@ -53,6 +53,7 @@ jest.mock('@librechat/api', () => {
   return {
     ...actual,
     assertUploadContentAllowed: jest.fn(actual.assertUploadContentAllowed),
+    authorizeOnDemandUpload: jest.fn(),
     authorizePdfPageRouting: jest.fn(),
     refreshS3FileUrls: jest.fn(),
   };
@@ -80,6 +81,7 @@ jest.mock('fs', () => {
 const { processAgentFileUpload } = require('~/server/services/Files/process');
 const {
   assertUploadContentAllowed,
+  authorizeOnDemandUpload,
   authorizePdfPageRouting,
   UninspectableFileError,
   SpreadsheetBusyError,
@@ -604,6 +606,7 @@ describe('File Routes - Agent Files Endpoint', () => {
       });
 
       expect(response.status).toBe(403);
+      expect(authorizeOnDemandUpload).not.toHaveBeenCalled();
       expect(authorizePdfPageRouting).not.toHaveBeenCalled();
       expect(processAgentFileUpload).not.toHaveBeenCalled();
     });
@@ -711,6 +714,41 @@ describe('File Routes - Agent Files Endpoint', () => {
         }
       },
     );
+
+    it('uses on-demand routing before the legacy PDF page rule', async () => {
+      authorizeOnDemandUpload.mockImplementationOnce(async ({ req, metadata }) => {
+        metadata.tool_resource = EToolResources.context;
+        req.onDemandUpload = { config: {}, format: 'pdf' };
+        return true;
+      });
+      const testApp = createAppWithUser(
+        authorId,
+        SystemRoles.USER,
+        {},
+        { originalname: 'report.pdf', mimetype: 'application/pdf' },
+      );
+
+      const response = await request(testApp).post('/files').send({
+        endpoint: 'openAI',
+        message_file: true,
+        file_id: uuidv4(),
+      });
+
+      expect(response.status).toBe(200);
+      expect(authorizeOnDemandUpload).toHaveBeenCalledTimes(1);
+      expect(authorizePdfPageRouting).not.toHaveBeenCalled();
+      expect(assertUploadContentAllowed).toHaveBeenCalledWith(
+        expect.objectContaining({ toolResource: EToolResources.context }),
+      );
+      expect(processAgentFileUpload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          req: expect.objectContaining({
+            onDemandUpload: expect.objectContaining({ format: 'pdf' }),
+          }),
+          metadata: expect.objectContaining({ tool_resource: EToolResources.context }),
+        }),
+      );
+    });
 
     it('should allow file upload to agent for agent author', async () => {
       // Create an agent owned by authorId

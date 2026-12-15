@@ -38,7 +38,10 @@ const {
   parseText,
   processAudioFile,
   extractInspectableFileText,
+  extractOnDemandUpload,
   assertExtractedTextInspectable,
+  getOnDemandFallbackDeliveryPath,
+  getOnDemandText,
   getFileExtractionLogDetails,
   getUploadExtractedTextPlan,
   resolveUploadFallbackText,
@@ -919,7 +922,10 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
    * and a request naming a tool resource does too. Recording the endpoint mode instead
    * would treat an explicitly sandbox-only upload in unified mode as inferred. */
   const legacyUploadUX = endpointConfig?.legacyFileUploadUX === true;
-  const uploadChoiceMetadata = { destinationChosen: legacyUploadUX || tool_resource != null };
+  const uploadChoiceMetadata = {
+    /* On-demand routing is an internal promotion, not a destination the user selected. */
+    destinationChosen: req.onDemandUpload == null && (legacyUploadUX || tool_resource != null),
+  };
 
   if (agent_id && !tool_resource && !messageAttachment) {
     if (legacyUploadUX) {
@@ -1053,9 +1059,10 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
      * @param {object} params
      * @param {string} params.text
      * @param {boolean} params.isTranscript
+     * @param {import('librechat-data-provider').DocumentIndex} [params.onDemand]
      * @return {Promise<void>}
      */
-    const createTextFile = async ({ text, isTranscript = false }) => {
+    const createTextFile = async ({ text, isTranscript = false, onDemand }) => {
       if (!isTranscript) {
         assertExtractedTextInspectable({
           filters: appConfig?.filters,
@@ -1131,7 +1138,10 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       );
       const fileInfo = {
         ...removeNullishValues({
-          text,
+          /* The private index is the sole persisted copy of on-demand extracted text.
+           * `text` is used above for policy inspection only. */
+          text: onDemand == null ? text : undefined,
+          onDemand,
           bytes,
           file_id,
           temp_file_id,
@@ -1146,9 +1156,18 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
           embedded,
           height,
           width,
-          llmDeliveryPath: 'text',
+          llmDeliveryPath:
+            onDemand == null ? 'text' : getOnDemandFallbackDeliveryPath(onDemand, llmDeliveryPath),
         }),
-        metadata: uploadChoiceMetadata,
+        metadata: {
+          ...uploadChoiceMetadata,
+          ...(onDemand != null
+            ? {
+                onDemand: true,
+                ...(onDemand.pageCount != null ? { pageCount: onDemand.pageCount } : {}),
+              }
+            : {}),
+        },
         ...retentionExpiry,
       };
 
@@ -1169,6 +1188,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       );
       sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
     };
+
+    /* Extract once while multer's temporary file still exists. The complete text is
+     * inspected in memory, then only the private index and retained original are stored. */
+    const onDemand = await extractOnDemandUpload({ req, fileId: file_id });
+    if (onDemand != null) {
+      return await createTextFile({ text: getOnDemandText(onDemand), onDemand });
+    }
 
     const fileConfig = mergeFileConfig(appConfig.fileConfig);
     const extractedTextPlan = getUploadExtractedTextPlan({

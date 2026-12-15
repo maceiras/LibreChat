@@ -5,8 +5,10 @@ import type {
   SubagentResolveContext,
 } from '@librechat/agents';
 import type { AgentSubagentGraph, TMessage } from 'librechat-data-provider';
+import type { PreparedDocuments } from './documents/context';
 import type { PrimeInvokedSkillsDeps } from './skillFiles';
 import type { ReusableOpenAIContainer } from './container';
+import type { OnDemandDocumentInputs } from './catalog';
 import type { InitializedAgent } from './initialize';
 import type { OpenAIResources } from './native';
 import { prepareOpenAIContainer, withOpenAIContainerTracking } from './container';
@@ -155,10 +157,12 @@ export interface PrepareNativeOpenAIWorkspacesParams {
   /** Current request payload for primary skill priming. */
   payload: PrimeInvokedSkillsDeps['payload'];
   /** Native skill/Commons/file restoration preparation, when enabled for the request. */
-  resources?: Pick<OpenAIResources, 'prepare'>;
+  resources?: Pick<OpenAIResources, 'prepare' | 'prepareDocuments'>;
+  documentInputs?: OnDemandDocumentInputs;
 }
 
 export interface PreparedNativeOpenAIWorkspaces {
+  documents?: PreparedDocuments;
   container: ReusableOpenAIContainer<OpenAIWorkspaceAgent>;
   roots: OpenAIWorkspaceAgent[];
   wrapHandler: (handler: EventHandler) => EventHandler;
@@ -221,6 +225,7 @@ export async function prepareNativeOpenAIWorkspaces({
   history,
   payload,
   resources,
+  documentInputs,
 }: PrepareNativeOpenAIWorkspacesParams): Promise<PreparedNativeOpenAIWorkspaces> {
   const [primary, ...additionalRoots] = agents;
   if (!primary) {
@@ -263,7 +268,16 @@ export async function prepareNativeOpenAIWorkspaces({
     roots,
     async (agent, signal) => (await prepareAgent(agent, [], [], signal)).agent,
   );
+  const documents =
+    documentInputs &&
+    (await resources?.prepareDocuments?.(
+      roots[0],
+      documentInputs,
+      container.conversationId,
+      container.signal,
+    ));
   return {
+    ...(documents && { documents }),
     container: primaryContainer,
     roots,
     wrapHandler: (handler) =>

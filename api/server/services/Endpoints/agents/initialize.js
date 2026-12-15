@@ -550,6 +550,7 @@ const initializeClientWithProvider = async ({
     },
     toolEndCallback,
     primeOpenAISkill: openAIResources.primeSkill,
+    getDocumentReader: openAIResources.getDocumentReader,
     /** Bound later by request.js once the authenticated Event Actor owner and
      * generation fence are known. Ordinary background calls remain unchanged. */
     eventActorDetachedAction: {
