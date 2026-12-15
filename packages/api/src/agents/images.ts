@@ -176,7 +176,9 @@ export function createNativeImages({
           });
           if (signal.aborted) return;
           if (!result.ok) {
-            logger.warn('[nativeImages] Image rejected', { code: result.error.code });
+            logger.warn(`[nativeImages] Image rejected (${result.error.code})`, {
+              code: result.error.code,
+            });
             fail();
             return;
           }

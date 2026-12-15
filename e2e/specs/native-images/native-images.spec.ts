@@ -92,7 +92,7 @@ test('generates, reloads, downloads, and reopens a native Responses PNG', async 
     .poll(() =>
       image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth),
     )
-    .toBe(1024);
+    .toBe(1402);
 
   const initialImages = await persistedImages(page);
   expect(initialImages).toHaveLength(1);
@@ -101,8 +101,8 @@ test('generates, reloads, downloads, and reopens a native Responses PNG', async 
     type: 'image/png',
     context: FileContext.image_generation,
     status: 'ready',
-    width: 1024,
-    height: 1024,
+    width: 1402,
+    height: 1122,
   });
   expect(attachment.filename).toMatch(/\.png$/i);
   expect(attachment.file_id).toMatch(/^[0-9a-f-]{36}$/i);

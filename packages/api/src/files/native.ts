@@ -148,14 +148,14 @@ function decodeBase64(value: string, limit: number): NativeImageStoreFailure | B
   return buffer;
 }
 
+// Explicit request sizes have alignment rules. With size=auto, Responses can
+// return a valid 1402×1122 PNG. Limit the decoded image independently.
 function validDimensions(width: number, height: number): boolean {
   if (
     !Number.isSafeInteger(width) ||
     !Number.isSafeInteger(height) ||
     width <= 0 ||
     height <= 0 ||
-    width % 16 !== 0 ||
-    height % 16 !== 0 ||
     width > MAX_DIMENSION ||
     height > MAX_DIMENSION
   ) {

@@ -18,6 +18,10 @@ and compatibility, limitations, and validation notes when available.
   storage failures, access controls, resume and the 32 MiB event limit.
   The local Chromium test covers reload, download, editing, reopening the
   original and balance changes with a simulated provider. Lighthouse passed.
+- Accept automatic PNG dimensions such as 1402×1122 without rounding to
+  multiples of 16. Preserve the size and pixel limits. Log the rejection reason
+  without image data. Replayed a real stream offline in Docker and verified
+  the original bytes, a single attachment and one provider quote.
 - Add opt-in `fileConfig.onDemand` for ordinary Responses chat attachments.
   Index PDF, Office, CSV and text uploads locally in a bounded worker. Send
   new images once and keep file references available after summarization.

@@ -7,11 +7,11 @@ const sharp = require('sharp');
 
 const port = Number(process.env.E2E_NATIVE_IMAGES_PROVIDER_PORT || 8897);
 const host = '127.0.0.1';
-function solidPng(background) {
+function solidPng(background, width, height) {
   return sharp({
     create: {
-      width: 1024,
-      height: 1024,
+      width,
+      height,
       channels: 4,
       background,
     },
@@ -20,8 +20,8 @@ function solidPng(background) {
     .toBuffer()
     .then((buffer) => buffer.toString('base64'));
 }
-const png = solidPng('#1c69d4');
-const editedPng = solidPng('#4d9541');
+const png = solidPng('#1c69d4', 1402, 1122);
+const editedPng = solidPng('#4d9541', 1024, 1024);
 const requests = [];
 let responseNumber = 0;
 

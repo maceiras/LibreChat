@@ -52,7 +52,7 @@ describe('native Responses image storage', () => {
       .png({ compressionLevel: 0 })
       .toBuffer();
     nonAlignedPng = await sharp({
-      create: { width: 1025, height: 1024, channels: 3, background: '#2d6cdf' },
+      create: { width: 1402, height: 1122, channels: 3, background: '#2d6cdf' },
     })
       .png()
       .toBuffer();
@@ -160,6 +160,16 @@ describe('native Responses image storage', () => {
     expect(test.findFileById).not.toHaveBeenCalled();
   });
 
+  it('preserves the non-aligned dimensions returned by Responses with size=auto', async () => {
+    const test = setup();
+    const result = await test.store.save({
+      ...test.input,
+      resultBase64: nonAlignedPng.toString('base64'),
+    });
+    expect(result).toMatchObject({ ok: true, file: { width: 1402, height: 1122 } });
+    expect(test.saveBuffer.mock.calls[0][0].buffer).toEqual(nonAlignedPng);
+  });
+
   it.each([
     ['a data URL', () => `data:image/png;base64,${png.toString('base64')}`, 'invalid_base64'],
     ['non-image bytes', () => Buffer.from('not a png').toString('base64'), 'invalid_png'],
@@ -170,7 +180,6 @@ describe('native Responses image storage', () => {
       'invalid_png',
     ],
     ['too few pixels', () => smallPng.toString('base64'), 'invalid_dimensions'],
-    ['unaligned dimensions', () => nonAlignedPng.toString('base64'), 'invalid_dimensions'],
     ['a side over 3,840 pixels', () => overDimensionPng.toString('base64'), 'invalid_dimensions'],
     ['an aspect ratio over 3:1', () => widePng.toString('base64'), 'invalid_dimensions'],
   ])('rejects %s without touching storage', async (_case, value, code) => {
