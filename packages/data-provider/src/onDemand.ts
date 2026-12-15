@@ -71,17 +71,32 @@ export function getOnDemandFormat(
     return 'text';
 }
 
-export function isOnDemandFile(
-  file: {
-    type?: string | null;
-    filename?: string | null;
-    context?: string | null;
-    metadata?: { destinationChosen?: boolean } | null;
-  },
-  config?: OnDemandFileConfig,
-): boolean {
+type OnDemandFileReference = {
+  type?: string | null;
+  filename?: string | null;
+  context?: string | null;
+  toolCallId?: unknown;
+  tool_call_id?: unknown;
+  metadata?: { destinationChosen?: boolean } | null;
+};
+
+/** Native Responses images are assistant attachments, not outputs of the legacy image tool. */
+export function isNativeImageGenerationFile(file: OnDemandFileReference): boolean {
+  const type = file.type?.split(';', 1)[0].trim().toLowerCase();
+  return (
+    file.context === 'image_generation' &&
+    type === 'image/png' &&
+    typeof file.filename === 'string' &&
+    /\.png$/i.test(file.filename) &&
+    file.toolCallId == null &&
+    file.tool_call_id == null
+  );
+}
+
+export function isOnDemandFile(file: OnDemandFileReference, config?: OnDemandFileConfig): boolean {
   if (!config || file.metadata?.destinationChosen === true) return false;
-  if (file.context && file.context !== 'message_attachment') return false;
+  if (file.context && file.context !== 'message_attachment' && !isNativeImageGenerationFile(file))
+    return false;
   const format = getOnDemandFormat(file.type, file.filename);
   return format != null && config.formats.includes(format);
 }

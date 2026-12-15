@@ -246,7 +246,7 @@ function getMessageId(message: ResumeMessage | null | undefined): string | undef
   return message?.messageId ?? message?.id;
 }
 
-function getMessagesForBranch(
+export function getResumeMessagesForBranch(
   messages: ResumeMessage[],
   targetMessageId: string | null | undefined,
 ): { branch: ResumeMessage[]; complete: boolean } {
@@ -336,7 +336,7 @@ async function getResumeStoredBranch({
     targetMessageId == null ? undefined : supplementalById.get(targetMessageId);
   let branch: ResumeMessage[];
   if (persistedTarget) {
-    const recovered = getMessagesForBranch(persistedMessages, targetMessageId);
+    const recovered = getResumeMessagesForBranch(persistedMessages, targetMessageId);
     branch = recovered.branch;
     if (
       getMessageId(branch[branch.length - 1]) !== targetMessageId ||
@@ -349,7 +349,7 @@ async function getResumeStoredBranch({
     const recovered =
       parentId == null || parentId === Constants.NO_PARENT
         ? { branch: [], complete: true }
-        : getMessagesForBranch(persistedMessages, parentId);
+        : getResumeMessagesForBranch(persistedMessages, parentId);
     branch = recovered.branch;
     const parentFound =
       parentId == null ||

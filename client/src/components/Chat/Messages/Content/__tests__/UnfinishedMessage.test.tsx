@@ -2,7 +2,7 @@ import React from 'react';
 import { Constants } from 'librechat-data-provider';
 import { render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
-import { UnfinishedMessage } from '../MessageContent';
+import { ErrorMessage, UnfinishedMessage } from '../MessageContent';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -18,6 +18,7 @@ jest.mock('~/components/Messages/Content/Error', () => ({
   __esModule: true,
   default: ({ text }: { text: string }) => <span>{text}</span>,
 }));
+jest.mock('~/components/Messages/Content/Error/recovery', () => () => null);
 
 /** `Constants` is a heterogeneous enum, so its members are not directly
  *  assignable to `finish_reason`'s `string`; coerce rather than duplicate the value. */
@@ -51,5 +52,14 @@ describe('UnfinishedMessage', () => {
     render(<UnfinishedMessage message={message()} />);
 
     expect(screen.queryByText(/The response is incomplete/)).not.toBeInTheDocument();
+  });
+});
+
+describe('ErrorMessage', () => {
+  it('localizes the durable native image failure code', () => {
+    render(<ErrorMessage text="native_image_failed" />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_image_gen_failed');
+    expect(screen.queryByText('native_image_failed')).not.toBeInTheDocument();
   });
 });

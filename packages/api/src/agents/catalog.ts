@@ -1,7 +1,15 @@
-import { Constants, getOnDemandFormat, isOnDemandFile } from 'librechat-data-provider';
+import {
+  Constants,
+  getOnDemandFormat,
+  isNativeImageGenerationFile,
+  isOnDemandFile,
+} from 'librechat-data-provider';
 import type { OnDemandFileConfig, TFile } from 'librechat-data-provider';
 
-type FileReference = Partial<TFile>;
+type FileReference = Partial<TFile> & {
+  toolCallId?: unknown;
+  tool_call_id?: unknown;
+};
 
 export type OnDemandStoredMessage = {
   messageId?: string | null;
@@ -9,6 +17,7 @@ export type OnDemandStoredMessage = {
   isCreatedByUser?: boolean;
   role?: string | null;
   files?: FileReference[] | null;
+  attachments?: FileReference[] | null;
 };
 
 export type OnDemandDocumentInputs = {
@@ -87,8 +96,22 @@ export function isHistoricalOnDemandFile(
   return file != null && isOnDemandFile(file, config);
 }
 
-function isUserMessage(message: OnDemandStoredMessage): boolean {
-  return message.isCreatedByUser === true || message.role === 'user';
+function messageRole(message: OnDemandStoredMessage): 'user' | 'assistant' | undefined {
+  if (message.isCreatedByUser === true) return 'user';
+  if (message.isCreatedByUser === false) return 'assistant';
+  if (message.role === 'user' || message.role === 'assistant') return message.role;
+}
+
+function isHistoricalReference(
+  message: OnDemandStoredMessage,
+  file: FileReference,
+  config: OnDemandFileConfig,
+): boolean {
+  const role = messageRole(message);
+  if (role === 'user') {
+    return file.context !== 'image_generation' && isOnDemandFile(file, config);
+  }
+  return role === 'assistant' && isNativeImageGenerationFile(file) && isOnDemandFile(file, config);
 }
 
 /** Returns the active branch from root to head. Sibling rows are never considered. */
@@ -121,10 +144,10 @@ function walkStoredBranch(rows: readonly OnDemandStoredMessage[], headMessageId?
 }
 
 /**
- * Collects ordinary user-upload references on one durable conversation branch. The result is
- * oldest-to-newest even when a limit retains only the most recent references. This deliberately
- * reads stored rows rather than the compacted prompt projection so HITL resumes can rebuild the
- * same catalog without replaying file contents.
+ * Collects ordinary user uploads and native assistant images on one durable conversation branch.
+ * The result is oldest-to-newest even when a limit retains only the most recent references. This
+ * deliberately reads stored rows rather than the compacted prompt projection, so summaries and
+ * HITL resumes can rebuild the same catalog without replaying file contents.
  */
 export function collectOnDemandHistoricalFileIds({
   config,
@@ -147,16 +170,19 @@ export function collectOnDemandHistoricalFileIds({
   const historicalIds = new Set<string>();
   const historicalFileIds: string[] = [];
   for (const message of walkStoredBranch(storedMessages, parentMessageId)) {
-    if (!isUserMessage(message) || !Array.isArray(message.files)) {
+    const role = messageRole(message);
+    if (!role) continue;
+    const references = role === 'user' ? message.files : message.attachments;
+    if (!Array.isArray(references)) {
       continue;
     }
-    for (const file of message.files) {
+    for (const file of references) {
       const id = fileId(file);
       if (
         id == null ||
         excludedIds.has(id) ||
         historicalIds.has(id) ||
-        !isOnDemandFile(file, config)
+        !isHistoricalReference(message, file, config)
       ) {
         continue;
       }

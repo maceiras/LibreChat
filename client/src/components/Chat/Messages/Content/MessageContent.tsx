@@ -80,14 +80,16 @@ export const ErrorMessage = ({
   message,
   className = '',
 }: Pick<TDisplayProps, 'text' | 'className'> & { message?: TMessage }) => {
+  const localize = useLocalize();
   if (text === ERROR_CONNECTION_TEXT) {
     return <ConnectionError message={message} />;
   }
+  const visibleText = text === 'native_image_failed' ? localize('com_ui_image_gen_failed') : text;
 
   return (
     <Container message={message}>
       <ErrorBox className={className}>
-        <Error text={text} message={message} />
+        <Error text={visibleText} message={message} />
         <AttachmentRecoveryActions text={text} messageId={message?.messageId} />
       </ErrorBox>
     </Container>

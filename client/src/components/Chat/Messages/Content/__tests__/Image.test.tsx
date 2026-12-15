@@ -105,6 +105,7 @@ describe('Image', () => {
       expect(screen.getByTestId('skeleton')).toBeInTheDocument();
 
       fireEvent.load(img);
+      expect(screen.queryByTestId('skeleton')).not.toBeInTheDocument();
 
       // Rerender same component — skeleton should not show (URL painted)
       rerender(<Image {...defaultProps} width={512} height={512} />);

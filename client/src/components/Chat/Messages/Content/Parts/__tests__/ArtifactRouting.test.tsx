@@ -10,9 +10,9 @@ import type { RenderOptions } from '@testing-library/react';
 import type { FilesHost } from '@librechat/chat/react';
 import type { MutableSnapshot } from 'recoil';
 import { classifyAttachment, renderAttachmentArtifact } from '../attachmentHost';
+import ContainerFiles, { isVisibleContainerFile } from '../../ContainerFiles';
 import Attachment, { AttachmentGroup } from '../Attachment';
 import { MessageContext } from '~/Providers/MessageContext';
-import ContainerFiles from '../../ContainerFiles';
 import '~/Providers/MessagePartsHostContext';
 import '../renderers';
 import store from '~/store';
@@ -1196,6 +1196,76 @@ describe('OpenAI container attachments', () => {
     expect(screen.getByText('report.zip')).toBeInTheDocument();
   });
 
+  it('renders a native generated image inline and keeps it after reload', () => {
+    const attachments = [
+      baseAttachment({
+        file_id: 'native-image',
+        filename: 'image.png',
+        filepath: '/images/owner/native-image.png',
+        type: 'image/png',
+        width: 1024,
+        height: 1024,
+        context: FileContext.image_generation,
+        status: 'ready',
+      }),
+    ];
+    const view = renderWith(<ContainerFiles attachments={attachments} />);
+    expect(screen.getByTestId('image')).toHaveAttribute('src', '/images/owner/native-image.png');
+
+    view.unmount();
+    renderWith(
+      <ContainerFiles attachments={attachments.map((attachment) => ({ ...attachment }))} />,
+      { streaming: false },
+    );
+    expect(screen.getByTestId('image')).toHaveAttribute('src', '/images/owner/native-image.png');
+  });
+
+  it('shows native image progress only while its stream is active', () => {
+    const pending = baseAttachment({
+      file_id: 'pending-image',
+      filename: 'image.png',
+      filepath: '',
+      type: 'image/png',
+      context: FileContext.image_generation,
+      status: 'pending',
+    });
+    expect(
+      isVisibleContainerFile(pending, {
+        isSubmitting: true,
+        hasNativeImageFailure: false,
+      }),
+    ).toBe(true);
+    expect(
+      isVisibleContainerFile(pending, {
+        isSubmitting: false,
+        hasNativeImageFailure: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('shows a transient failure until the durable native image error arrives', () => {
+    const failed = baseAttachment({
+      file_id: 'failed-image',
+      filename: 'image.png',
+      filepath: '',
+      type: 'image/png',
+      context: FileContext.image_generation,
+      status: 'failed',
+    });
+    expect(
+      isVisibleContainerFile(failed, {
+        isSubmitting: false,
+        hasNativeImageFailure: false,
+      }),
+    ).toBe(true);
+    expect(
+      isVisibleContainerFile(failed, {
+        isSubmitting: false,
+        hasNativeImageFailure: true,
+      }),
+    ).toBe(false);
+  });
+
   it('leaves ordinary and tool-bound attachments to their existing renderers', () => {
     renderWith(
       <ContainerFiles
@@ -1206,10 +1276,16 @@ describe('OpenAI container attachments', () => {
             context: FileContext.code_interpreter,
             toolCallId: 'tool',
           }),
+          baseAttachment({
+            filename: 'tool-image.png',
+            context: FileContext.image_generation,
+            toolCallId: 'tool-image',
+          }),
         ]}
       />,
     );
     expect(screen.queryByText('ordinary.zip')).not.toBeInTheDocument();
     expect(screen.queryByText('tool.zip')).not.toBeInTheDocument();
+    expect(screen.queryByText('tool-image.png')).not.toBeInTheDocument();
   });
 });

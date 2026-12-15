@@ -20,6 +20,13 @@ const file = (file_id: string, type: string, destinationChosen = false): Partial
   metadata: { destinationChosen },
 });
 
+const nativeImage = (file_id: string, toolCallId?: string) => ({
+  ...file(file_id, 'image/png'),
+  filename: `${file_id}.png`,
+  context: FileContext.image_generation,
+  ...(toolCallId == null ? {} : { toolCallId }),
+});
+
 describe('on-demand current files', () => {
   it('keeps current images on the stock prompt path and suppresses current documents', () => {
     const image = file('image', 'image/png');
@@ -136,6 +143,82 @@ describe('on-demand historical catalog', () => {
     });
   });
 
+  it('rebuilds native assistant image references from the durable branch after compaction', () => {
+    const result = prepareOnDemandDocumentInputs({
+      config,
+      currentFiles: [],
+      historyHeadMessageId: 'head',
+      historyRows: [
+        {
+          messageId: 'root',
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+          role: 'user',
+          files: [file('source', 'application/pdf')],
+        },
+        {
+          messageId: 'generated',
+          parentMessageId: 'root',
+          role: 'assistant',
+          attachments: [nativeImage('native-image')],
+        },
+        {
+          messageId: 'summary-turn',
+          parentMessageId: 'generated',
+          role: 'assistant',
+        },
+        {
+          messageId: 'head',
+          parentMessageId: 'summary-turn',
+          role: 'user',
+        },
+        {
+          messageId: 'sibling',
+          parentMessageId: 'root',
+          role: 'assistant',
+          attachments: [nativeImage('sibling-image')],
+        },
+      ],
+    });
+
+    expect(result).toEqual({
+      currentFileIds: [],
+      historicalFileIds: ['source', 'native-image'],
+      query: '',
+    });
+  });
+
+  it('admits only unbound native images from assistant messages', () => {
+    expect(
+      collectOnDemandHistoricalFileIds({
+        config,
+        parentMessageId: 'head',
+        storedMessages: [
+          {
+            messageId: 'root',
+            parentMessageId: '00000000-0000-0000-0000-000000000000',
+            role: 'user',
+            files: [nativeImage('user-native')],
+          },
+          {
+            messageId: 'assistant',
+            parentMessageId: 'root',
+            role: 'assistant',
+            attachments: [
+              nativeImage('native'),
+              nativeImage('legacy-tool', 'call-1'),
+              file('assistant-pdf', 'application/pdf'),
+            ],
+          },
+          {
+            messageId: 'head',
+            parentMessageId: 'assistant',
+            role: 'user',
+          },
+        ],
+      }),
+    ).toEqual(['native']);
+  });
+
   it('prioritizes current files and the most recent history under the catalog limit', () => {
     const boundedConfig = { ...config, catalogLimit: 3 };
     const result = prepareOnDemandDocumentInputs({
@@ -191,5 +274,7 @@ describe('on-demand historical catalog', () => {
         config,
       ),
     ).toBe(false);
+    expect(isHistoricalOnDemandFile(nativeImage('native'), config)).toBe(true);
+    expect(isHistoricalOnDemandFile(nativeImage('legacy', 'call-1'), config)).toBe(false);
   });
 });

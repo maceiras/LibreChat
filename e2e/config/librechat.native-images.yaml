@@ -1,0 +1,69 @@
+# Isolated browser contract for Auto EPTM native Responses image generation.
+# The only provider URL is the loopback fixture started by playwright.config.native-images.ts.
+version: 1.3.19
+cache: false
+
+interface:
+  modelSelect: true
+  parameters: false
+
+fileConfig:
+  onDemand:
+    enabled: true
+    endpoints: [AutoLLM]
+    formats: [image]
+    initialTokens: 2000
+    initialSearch: false
+    searchResults: 4
+    readTokens: 4000
+    turnTokens: 8000
+    pdfPages: 1
+    maxRequestMiB: 8
+    catalogLimit: 8
+  serverFileSizeLimit: 8
+  endpoints:
+    AutoLLM:
+      supportedMimeTypes:
+        - '^image/'
+
+endpoints:
+  custom:
+    - name: AutoLLM
+      apiKey: '${AUTOLLM_API_KEY}'
+      baseURL: 'http://127.0.0.1:${E2E_NATIVE_IMAGES_PROVIDER_PORT}/v1'
+      models:
+        default: [auto]
+        fetch: false
+      titleConvo: false
+      titleModel: auto
+      modelDisplayLabel: Auto EPTM
+      billing:
+        source: provider
+        requirePositiveBalance: true
+      nativeImages:
+        enabled: true
+        spec: auto
+        maxSizeMiB: 2
+      customParams:
+        defaultParamsEndpoint: openAI
+      addParams:
+        useResponsesApi: true
+        maxRetries: 0
+
+balance:
+  enabled: true
+  startBalance: 1000000
+
+modelSpecs:
+  prioritize: true
+  enforce: true
+  list:
+    - name: auto
+      label: Auto EPTM Native Images
+      default: true
+      preset:
+        endpoint: AutoLLM
+        model: auto
+        useResponsesApi: true
+        maxContextTokens: 32000
+        max_tokens: 1024

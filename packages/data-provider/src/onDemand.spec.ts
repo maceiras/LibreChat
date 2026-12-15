@@ -1,4 +1,9 @@
-import { isOnDemandFile, getOnDemandFormat, getOnDemandFileConfig } from './onDemand';
+import {
+  isOnDemandFile,
+  getOnDemandFormat,
+  getOnDemandFileConfig,
+  isNativeImageGenerationFile,
+} from './onDemand';
 import { fileConfigSchema, mergeFileConfig } from './file-config';
 
 const onDemand = { enabled: true, endpoints: ['AutoLLM'] };
@@ -29,6 +34,28 @@ it('keeps explicit destinations and other file contexts and supports a per-forma
   expect(isOnDemandFile({ ...file, context: 'agents' }, config)).toBe(false);
   expect(isOnDemandFile({ ...file, metadata: { destinationChosen: true } }, config)).toBe(false);
   expect(isOnDemandFile({ type: 'image/png' }, config)).toBe(false);
+});
+
+it('recognizes only native PNG Responses outputs in the generated-image context', () => {
+  const config = getOnDemandFileConfig({ onDemand }, 'AutoLLM');
+  const native = {
+    type: 'image/png',
+    filename: 'generated.png',
+    context: 'image_generation',
+  };
+  expect(isNativeImageGenerationFile(native)).toBe(true);
+  expect(isOnDemandFile(native, config)).toBe(true);
+  expect(isNativeImageGenerationFile({ ...native, type: 'image/jpeg' })).toBe(false);
+  expect(isNativeImageGenerationFile({ ...native, filename: 'generated.jpg' })).toBe(false);
+  expect(isNativeImageGenerationFile({ ...native, toolCallId: 'legacy-call' })).toBe(false);
+  expect(isNativeImageGenerationFile({ ...native, tool_call_id: 'legacy-call' })).toBe(false);
+  expect(isOnDemandFile({ ...native, toolCallId: 'legacy-call' }, config)).toBe(false);
+  expect(
+    isOnDemandFile(
+      native,
+      getOnDemandFileConfig({ onDemand: { ...onDemand, formats: ['pdf'] } }, 'AutoLLM'),
+    ),
+  ).toBe(false);
 });
 
 it.each([

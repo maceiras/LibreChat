@@ -38,6 +38,7 @@ const invalidSelection =
   'Invalid file selection. Check the file card, mode, 1-based locations and cursor.';
 const noRoom =
   'Insufficient space in this turn. Request a smaller selection or continue next turn.';
+const imageAlreadySupplied = 'Image already supplied for this turn.';
 
 function failure(tc: ToolCallRequest, errorMessage: string): ToolExecuteResult {
   return { toolCallId: tc.id, status: 'error', content: '', errorMessage };
@@ -154,6 +155,11 @@ export function createDocumentResources(deps: DocumentDependencies) {
       }
 
       const allowed = new Set(entries.map((entry) => entry.id));
+      const suppliedOriginalImages = new Set(
+        entries
+          .filter((entry) => entry.current && entry.format === 'image')
+          .map((entry) => entry.id),
+      );
       const bytes = limitRequests(agent, config.maxRequestMiB * 1024 * 1024);
       const estimates = new Map<string, number>();
       let remainingTokens = config.turnTokens;
@@ -182,6 +188,13 @@ export function createDocumentResources(deps: DocumentDependencies) {
         const entry = file && store.describe(file, false);
         if (!file || !entry) return failure(tc, unavailable);
         const mode = request.mode;
+        if (
+          mode === 'original' &&
+          entry.format === 'image' &&
+          suppliedOriginalImages.has(entry.id)
+        ) {
+          return { toolCallId: tc.id, status: 'success', content: imageAlreadySupplied };
+        }
         let message: InjectedMessage;
         let textTokens = 0;
         let pageCount = 0;
@@ -314,6 +327,9 @@ export function createDocumentResources(deps: DocumentDependencies) {
         remainingTokens -= textTokens;
         contextRoom -= estimated + tokenCount(receipt);
         bytes.reserve(extra);
+        if (mode === 'original' && entry.format === 'image') {
+          suppliedOriginalImages.add(entry.id);
+        }
         return {
           toolCallId: tc.id,
           status: 'success',

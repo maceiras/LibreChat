@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { utils, write } from 'xlsx';
 import { PDFDocument } from 'pdf-lib';
 import { Readable } from 'node:stream';
+import { FileContext } from 'librechat-data-provider';
 import { Providers, StandardGraph } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { OpenAIClientOptions, ToolExecuteBatchRequest } from '@librechat/agents';
@@ -55,8 +56,12 @@ async function setup({
   query = 'Quelles sont les caractéristiques ?',
   toolCalls = [],
   attachment,
+  imageRecord,
+  imageData = image,
 }: {
   attachment?: { filename: string; mimeType: string; data: Buffer };
+  imageRecord?: Partial<IMongoFile>;
+  imageData?: Buffer;
   current?: string[];
   history?: string[];
   policy?: OnDemandFileInput;
@@ -70,11 +75,9 @@ async function setup({
   });
   const doc = row('doc', index.mimeType, index.bytes, index.filename);
   doc.onDemand = index;
-  const files = [
-    doc,
-    row('pdf', 'application/pdf', pdf.length, 'course.pdf'),
-    row('img', 'image/png', image.length, 'schema.png'),
-  ];
+  const imageFile = row('img', 'image/png', imageData.length, 'schema.png');
+  Object.assign(imageFile, imageRecord);
+  const files = [doc, row('pdf', 'application/pdf', pdf.length, 'course.pdf'), imageFile];
   const req = {
     user: { id: 'owner', tenantId: 'tenant' },
     config: {
@@ -87,7 +90,7 @@ async function setup({
   } as unknown as ServerRequest;
   const download = jest.fn(async (_req: ServerRequest, path: string) => {
     if (path.endsWith('pdf')) return Readable.from(pdf);
-    const data = path.endsWith('doc') ? (attachment?.data ?? Buffer.from(plain)) : image;
+    const data = path.endsWith('doc') ? (attachment?.data ?? Buffer.from(plain)) : imageData;
     return Readable.from(data);
   });
   const getFiles = jest.fn(async () => files);
@@ -263,6 +266,92 @@ it('sends page 47 alone as an actual Responses input_file, then an image, withou
   expect(JSON.stringify(result.messages.filter((msg) => msg.getType() === 'tool'))).not.toContain(
     'base64,',
   );
+});
+
+it('reopens a scoped native assistant PNG as one Responses image block', async () => {
+  const { call, getFiles, download, attached } = await setup({
+    current: [],
+    history: ['img'],
+    imageRecord: {
+      context: FileContext.image_generation,
+      messageId: 'assistant-image-turn',
+    },
+  });
+
+  expect(attached.messages[0].content).toContain('newest first');
+  expect(attached.messages[0].content).toContain('"generated":true');
+  const result = await call({ file_id: 'img', mode: 'original' });
+
+  expect(result.status).toBe('success');
+  expect(result.injectedMessages?.[0].content).toEqual([
+    expect.objectContaining({ type: 'text' }),
+    {
+      type: 'image_url',
+      image_url: { url: `data:image/png;base64,${image.toString('base64')}`, detail: 'auto' },
+    },
+  ]);
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(getFiles).toHaveBeenCalledWith(
+    expect.objectContaining({
+      context: {
+        $in: [FileContext.message_attachment, FileContext.image_generation],
+      },
+    }),
+    null,
+    expect.any(String),
+  );
+});
+
+it('does not inject a current image again after revalidating its access', async () => {
+  const attached = await setup({ current: ['img'], history: [] });
+
+  const result = await attached.call({ file_id: 'img', mode: 'original' });
+
+  expect(result).toEqual({
+    toolCallId: 'call',
+    status: 'success',
+    content: 'Image already supplied for this turn.',
+  });
+  expect(attached.download).not.toHaveBeenCalled();
+
+  attached.files[2].conversationId = 'another-conversation';
+  const denied = await attached.call({ file_id: 'img', mode: 'original' });
+  expect(denied.status).toBe('error');
+  expect(denied.content).not.toContain('already supplied');
+});
+
+it('injects a historical image once across parallel original reads', async () => {
+  const { call, download } = await setup({ current: [], history: ['img'] });
+  const args = { file_id: 'img', mode: 'original' };
+
+  const results = await Promise.all([call(args), call(args)]);
+
+  expect(results.map((result) => result.status)).toEqual(['success', 'success']);
+  expect(results.filter((result) => result.injectedMessages != null)).toHaveLength(1);
+  expect(
+    results.filter((result) => result.content === 'Image already supplied for this turn.'),
+  ).toHaveLength(1);
+  expect(download).toHaveBeenCalledTimes(1);
+});
+
+it('requires exact conversation scope and actual PNG bytes for native images', async () => {
+  const unscoped = await setup({
+    current: [],
+    history: ['img'],
+    imageRecord: { context: FileContext.image_generation },
+  });
+  unscoped.files[2].conversationId = undefined;
+  expect((await unscoped.call({ file_id: 'img', mode: 'original' })).status).toBe('error');
+  expect(unscoped.download).not.toHaveBeenCalled();
+
+  const gif = Buffer.from('R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=', 'base64');
+  const mislabeled = await setup({
+    current: [],
+    history: ['img'],
+    imageRecord: { context: FileContext.image_generation },
+    imageData: gif,
+  });
+  expect((await mislabeled.call({ file_id: 'img', mode: 'original' })).status).toBe('error');
 });
 
 it('gives text only on the initial turn and reads an old document only on request', async () => {

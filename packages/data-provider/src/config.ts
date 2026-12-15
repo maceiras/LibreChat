@@ -2592,6 +2592,15 @@ export const endpointSchema = baseEndpointSchema.merge(
     }),
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
+    /** Server-owned Responses tool for one model preset on this endpoint. */
+    nativeImages: z
+      .object({
+        enabled: z.boolean().default(false),
+        spec: z.string().trim().min(1),
+        maxSizeMiB: z.number().int().min(1).max(8).default(8),
+      })
+      .strict()
+      .optional(),
     /** Trust the configured server's per-call metadata.cost_usd, with native rates as fallback. */
     billing: z
       .object({

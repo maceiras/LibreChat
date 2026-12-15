@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { FileSources } from 'librechat-data-provider';
+import { FileSources, isNativeImageGenerationFile } from 'librechat-data-provider';
 import type { CustomOpenAIClient } from '@librechat/agents/llm/openai';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
@@ -97,11 +97,8 @@ function fileId(file: object): string | undefined {
   return file.file_id;
 }
 
-/** Returns file references from the current ancestor branch, newest first. */
-export function collectRestorableFileIds(
-  currentMessages: TMessage[],
-  conversationId: string,
-): string[] {
+/** Returns messages from the current ancestor branch, newest first. */
+function currentBranchMessages(currentMessages: TMessage[], conversationId: string): TMessage[] {
   const messageMap = new Map<string, TMessage>();
   let last: TMessage | undefined;
   for (const message of currentMessages) {
@@ -119,9 +116,17 @@ export function collectRestorableFileIds(
     current = current.parentMessageId ? messageMap.get(current.parentMessageId) : undefined;
   }
 
+  return messages;
+}
+
+/** Returns file references from the current ancestor branch, newest first. */
+export function collectRestorableFileIds(
+  currentMessages: TMessage[],
+  conversationId: string,
+): string[] {
   const fileIds: string[] = [];
   const seenFileIds = new Set<string>();
-  for (const message of messages) {
+  for (const message of currentBranchMessages(currentMessages, conversationId)) {
     for (const file of messageFiles(message)) {
       const id = fileId(file);
       if (!id) continue;
@@ -132,6 +137,22 @@ export function collectRestorableFileIds(
     }
   }
 
+  return fileIds;
+}
+
+function nativeImageFileIds(currentMessages: TMessage[], conversationId: string): Set<string> {
+  const fileIds = new Set<string>();
+  for (const message of currentBranchMessages(currentMessages, conversationId)) {
+    const isAssistant =
+      message.isCreatedByUser === false ||
+      (message.isCreatedByUser == null && 'role' in message && message.role === 'assistant');
+    if (!isAssistant) continue;
+    for (const attachment of message.attachments ?? []) {
+      if (!isNativeImageGenerationFile(attachment)) continue;
+      const id = fileId(attachment);
+      if (id) fileIds.add(id);
+    }
+  }
   return fileIds;
 }
 
@@ -282,6 +303,10 @@ export async function restoreContainerFiles({
   now = Date.now,
 }: RestoreContainerFilesParams): Promise<RestoreContainerFilesResult> {
   const relevantFileIds = collectRestorableFileIds(currentMessages, conversationId);
+  const nativeImageIds = nativeImageFileIds(currentMessages, conversationId);
+  const matchesScope = (file: IMongoFile) =>
+    scopeMatches(file, req, conversationId) &&
+    (!nativeImageIds.has(file.file_id) || file.conversationId === conversationId);
   const relevantIds = new Set(relevantFileIds);
   const explicitSelection = selectedFileIds !== undefined;
   const selectedIdSet = explicitSelection
@@ -303,7 +328,7 @@ export async function restoreContainerFiles({
   const seenNames = new Set<string>();
   for (const id of relevantFileIds) {
     const file = recordsById.get(id);
-    if (!file || !scopeMatches(file, req, conversationId)) continue;
+    if (!file || !matchesScope(file)) continue;
     const filenameKey = safeFilename(file.filename).toLowerCase();
     revisionById.set(id, seenNames.has(filenameKey) ? 'older' : 'current');
     filenameKeyById.set(id, filenameKey);
@@ -322,7 +347,7 @@ export async function restoreContainerFiles({
       unavailable.push({ sourceFileId: id, reason: 'record-missing' });
       continue;
     }
-    if (!scopeMatches(file, req, conversationId)) {
+    if (!matchesScope(file)) {
       unavailable.push({ sourceFileId: id, reason: 'scope-mismatch' });
       continue;
     }
@@ -465,7 +490,7 @@ export async function restoreContainerFiles({
         restoredNames.has(filenameKey) ||
         !failedSelectedNames.has(filenameKey) ||
         revisionById.get(id) !== 'older' ||
-        !scopeMatches(file, req, conversationId) ||
+        !matchesScope(file) ||
         unavailableReason(file, currentTime, maxFileBytes)
       ) {
         continue;

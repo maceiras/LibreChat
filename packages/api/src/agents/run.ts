@@ -74,6 +74,7 @@ import type { ProvisionState } from '~/agents/resources';
 import type { RunFileSession } from './files/session';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { RunFadingTiers } from './fading';
+import type { NativeImages } from './images';
 import type * as t from '~/types';
 import {
   assertAttachedCodeEnvironmentApprovalSupported,
@@ -2333,6 +2334,7 @@ export async function createRun({
   initialSessions,
   summarizationConfig,
   summarizeOnly = false,
+  nativeImages,
   compactionSemanticIndex,
   initialSummary,
   modelCallbacks: initialModelCallbacks,
@@ -2412,6 +2414,7 @@ export async function createRun({
    * primary agent only; a chained or delegated agent never runs.
    */
   summarizeOnly?: boolean;
+  nativeImages?: NativeImages;
   /** Bounded, source-addressed navigation guidance derived with provider messages. */
   compactionSemanticIndex?: CompactionSemanticIndex;
   /** Cross-run summary from formatAgentMessages, forwarded to AgentContext */
@@ -2956,6 +2959,20 @@ export async function createRun({
       activeSubagentTasks != null,
       (resolvedAgent) => registerResolvedMCPToolAliases(resolvedAgent),
     );
+    if (nativeImages && agent === agents[0] && !summarizeOnly && !eventActorCheckpointing) {
+      // A self-spawn normally inherits the parent by reference. Snapshot it before
+      // installing the interactive-only transport and tool on this run's root.
+      for (const child of subagentConfigs) {
+        if (child.self && !child.agentInputs) child.agentInputs = { ...agentInput };
+      }
+      nativeImages.bind({
+        agent: agentInput,
+        signal,
+        conversationId,
+        messageId: runId,
+        bindWorkspaceTools: agent.bindWorkspaceTools,
+      });
+    }
     if (subagentConfigs.length > 0) {
       agentInput.subagentConfigs = subagentConfigs;
       /** Seed the SDK countdown that bounds nested delegation across isolated child graphs. */

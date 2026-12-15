@@ -2,11 +2,46 @@ import { FileContext } from 'librechat-data-provider';
 import type { TAttachment } from 'librechat-data-provider';
 import { AttachmentGroup } from './Parts/Attachment';
 
-/** Native Responses tools do not have a LibreChat tool-call part to hold their files. */
-export default function ContainerFiles({ attachments }: { attachments?: TAttachment[] }) {
-  const files = attachments?.filter(
-    (file) =>
-      'context' in file && file.context === FileContext.code_interpreter && !file.toolCallId,
+/**
+ * A native image placeholder only belongs to the live stream. If Stop leaves its pending event
+ * in the client attachment atom, hiding it as soon as the stream settles avoids a permanently
+ * spinning image on the transcript. A failed placeholder similarly yields to the durable error
+ * content part once it arrives.
+ */
+export function isVisibleContainerFile(
+  file: TAttachment,
+  {
+    isSubmitting,
+    hasNativeImageFailure,
+  }: { isSubmitting: boolean; hasNativeImageFailure: boolean },
+): boolean {
+  if (!('context' in file) || file.toolCallId) {
+    return false;
+  }
+  if (file.context !== FileContext.image_generation) {
+    return file.context === FileContext.code_interpreter;
+  }
+  const { status } = file;
+  if (status === 'pending') {
+    return isSubmitting;
+  }
+  if (status === 'failed') {
+    return !hasNativeImageFailure;
+  }
+  return true;
+}
+
+export default function ContainerFiles({
+  attachments,
+  isSubmitting = false,
+  hasNativeImageFailure = false,
+}: {
+  attachments?: TAttachment[];
+  isSubmitting?: boolean;
+  hasNativeImageFailure?: boolean;
+}) {
+  const files = attachments?.filter((file) =>
+    isVisibleContainerFile(file, { isSubmitting, hasNativeImageFailure }),
   );
   if (!files?.length) {
     return null;

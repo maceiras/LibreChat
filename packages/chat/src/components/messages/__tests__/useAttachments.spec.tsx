@@ -12,8 +12,8 @@
  */
 
 import { useEffect } from 'react';
-import { Tools } from 'librechat-data-provider';
 import { renderHook } from '@testing-library/react';
+import { FileContext, Tools } from 'librechat-data-provider';
 import { Provider as JotaiProvider, useSetAtom } from 'jotai';
 import type { TAttachment, TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -171,6 +171,39 @@ describe('useAttachments', () => {
     });
     expect(result.current.attachments).toHaveLength(1);
     expect((result.current.attachments[0] as AttachmentFixture).status).toBe('ready');
+  });
+
+  it('resumes a native image by replacing its pathless pending attachment in place', () => {
+    const db: TAttachment = {
+      context: FileContext.image_generation,
+      file_id: 'fid-1',
+      filename: 'image.png',
+      messageId,
+      type: 'image/png',
+      status: 'pending',
+    };
+    const live: TAttachment = {
+      ...db,
+      filepath: '/images/image.png',
+      width: 1024,
+      height: 1024,
+      status: 'ready' as const,
+    };
+    const { result } = setup({
+      attachments: [db],
+      liveMap: { [messageId]: [live] },
+    });
+
+    expect(result.current.attachments).toHaveLength(1);
+    expect(result.current.attachments[0]).toMatchObject({
+      file_id: 'fid-1',
+      context: FileContext.image_generation,
+      filepath: '/images/image.png',
+      width: 1024,
+      height: 1024,
+      status: 'ready' as const,
+    });
+    expect(result.current.attachments[0].toolCallId).toBeUndefined();
   });
 
   it('keeps sibling tool calls’ live attachments when file ids repeat across calls', () => {

@@ -1,7 +1,7 @@
 import React from 'react';
 import { getDefaultStore } from 'jotai';
-import { ContentTypes, Tools } from 'librechat-data-provider';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { ContentTypes, FileContext, Tools } from 'librechat-data-provider';
 import {
   subagentProgressKey,
   reduceSubagentProgress,
@@ -58,6 +58,12 @@ jest.mock('../Parts', () => ({
   ),
   AgentUpdate: ({ currentAgentId }: { currentAgentId: string }) => (
     <div data-testid="post-steer-agent-update" data-agent-id={currentAgentId} />
+  ),
+}));
+
+jest.mock('../Parts/Attachment', () => ({
+  AttachmentGroup: ({ attachments }: { attachments?: unknown[] }) => (
+    <div data-testid="container-attachment-group" data-count={String(attachments?.length ?? 0)} />
   ),
 }));
 
@@ -288,6 +294,24 @@ describe('ContentParts: interim skill cards', () => {
       <ContentParts {...baseProps} content={undefined} manualSkills={[]} />,
     );
     expect(container.firstChild).toBeNull();
+  });
+
+  it('renders a native image-only assistant response with no content parts', () => {
+    const attachment: TAttachment = {
+      file_id: 'native-image',
+      filename: 'image.png',
+      filepath: '/images/native-image.png',
+      type: 'image/png',
+      context: FileContext.image_generation,
+      status: 'ready',
+      width: 1024,
+      height: 1024,
+      messageId: 'msg-1',
+    };
+
+    render(<ContentParts {...baseProps} content={undefined} attachments={[attachment]} />);
+
+    expect(screen.getByTestId('container-attachment-group')).toHaveAttribute('data-count', '1');
   });
 
   it('renders pending skill cards even when content is undefined', () => {

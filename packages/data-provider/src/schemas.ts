@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import type { TMessageContentParts } from './types/content';
 import type { AgentSubagentGraph } from './types/agents';
+import type { TFile, FileContext } from './types/files';
 import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
-import type { TFile } from './types/files';
 import {
   CODE_ENVIRONMENT_MODES,
   CODE_WORKSPACE_ID_PATTERN,
@@ -1139,7 +1139,19 @@ export type TAttachmentMetadata = {
   [Tools.file_search]?: SearchResultData;
 };
 
+/** Native Responses images arrive without a LibreChat tool call. The local file id
+ * is allocated before the PNG is saved, so pending events have no storage path. */
+export type TNativeImageAttachment = Partial<TFile> &
+  Omit<TAttachmentMetadata, 'type' | 'toolCallId'> & {
+    type: 'image/png';
+    context: FileContext.image_generation;
+    file_id: string;
+    filename: string;
+    toolCallId?: never;
+  };
+
 export type TAttachment =
+  | TNativeImageAttachment
   | (TFile & TAttachmentMetadata)
   | (Pick<TFile, 'filename' | 'filepath' | 'conversationId'> & {
       expiresAt: number;

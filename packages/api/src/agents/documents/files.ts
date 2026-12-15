@@ -1,5 +1,6 @@
 import { Providers } from '@librechat/agents';
 import {
+  FileContext,
   getOnDemandFormat,
   isOnDemandFile,
   mergeFileConfig,
@@ -76,6 +77,9 @@ export function createDocumentStore(
   endpoint: string,
 ): DocumentStore {
   const limit = mergeFileConfig(req.config?.fileConfig).serverFileSizeLimit ?? 20 * 1024 * 1024;
+  const matchesScope = (file: IMongoFile) =>
+    scopeMatches(file, req, conversationId) &&
+    (file.context !== FileContext.image_generation || file.conversationId === conversationId);
   async function lookup(ids: string[], details: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     const records = new Map<string, IMongoFile>();
@@ -85,7 +89,7 @@ export function createDocumentStore(
         file_id: { $in: ids },
         user: req.user.id,
         tenantId: req.user.tenantId ?? { $in: [null] },
-        context: 'message_attachment',
+        context: { $in: [FileContext.message_attachment, FileContext.image_generation] },
         $or: [{ conversationId }, { conversationId: null }, { conversationId: { $exists: false } }],
       },
       null,
@@ -101,8 +105,7 @@ export function createDocumentStore(
     for (const file of admitted) {
       if (
         !ids.includes(file.file_id) ||
-        file.context !== 'message_attachment' ||
-        !scopeMatches(file, req, conversationId) ||
+        !matchesScope(file) ||
         isExpired(file, Date.now()) ||
         !isOnDemandFile(file, config)
       )
@@ -124,6 +127,7 @@ export function createDocumentStore(
     if (!format) return;
     const original =
       file.bytes <= limit &&
+      matchesScope(file) &&
       isRestorableFile(file, req, conversationId) &&
       supportsOriginal(format, file) &&
       file.onDemand?.originalAvailable !== false;
@@ -137,6 +141,7 @@ export function createDocumentStore(
       id: file.file_id,
       name: safeFilename(file.filename),
       current,
+      generated: file.context === FileContext.image_generation,
       format,
       original,
       text,
@@ -146,7 +151,7 @@ export function createDocumentStore(
 
   async function download(file: IMongoFile, signal: AbortSignal): Promise<Buffer> {
     signal.throwIfAborted();
-    if (!isRestorableFile(file, req, conversationId) || file.bytes > limit)
+    if (!matchesScope(file) || !isRestorableFile(file, req, conversationId) || file.bytes > limit)
       throw new Error('File unavailable');
     const strategy = getStrategyFunctions(file.source);
     if (!strategy.getDownloadStream) throw new Error('Storage unavailable');
@@ -201,6 +206,7 @@ export function createDocumentStore(
       if (
         !mime ||
         !/^image\/(png|jpeg|gif|webp)$/.test(mime) ||
+        (file.context === FileContext.image_generation && mime !== 'image/png') ||
         !(await validateImage(data, data.length, Providers.OPENAI, limit)).isValid
       ) {
         throw new Error('Invalid image');

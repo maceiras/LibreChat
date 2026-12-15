@@ -40,6 +40,27 @@ function message(
   } as TMessage;
 }
 
+function nativeImageMessage(
+  messageId: string,
+  parentMessageId: string | null,
+  file_id: string,
+): TMessage {
+  const attachments: NonNullable<TMessage['attachments']> = [
+    {
+      file_id,
+      filename: `${file_id}.png`,
+      type: 'image/png',
+      context: FileContext.image_generation,
+      messageId,
+      conversationId,
+    },
+  ];
+  return {
+    ...message(messageId, parentMessageId, false),
+    attachments,
+  } as TMessage;
+}
+
 function storedFile(
   file_id: string,
   filename: string,
@@ -202,6 +223,16 @@ describe('collectRestorableFileIds', () => {
       'source-root',
     ]);
   });
+
+  it('collects a native assistant attachment without requiring a tool call id', () => {
+    const messages = [
+      message('root', null, true),
+      nativeImageMessage('generated', 'root', 'native-image'),
+      message('head', 'generated', true),
+    ];
+
+    expect(collectRestorableFileIds(messages, conversationId)).toEqual(['native-image']);
+  });
 });
 
 describe('restoreContainerFiles', () => {
@@ -284,6 +315,61 @@ describe('restoreContainerFiles', () => {
     expect(result.restored.map(({ sourceFileId }) => sourceFileId)).toEqual(['image', 'document']);
     expect(result.instructions).toContain('report.docx');
     expect(result.instructions).toContain('chart.png');
+  });
+
+  it('restores a native assistant image for a later document workspace', async () => {
+    const api = openAIClient();
+    const messages = [
+      message('root', null, true),
+      nativeImageMessage('generated', 'root', 'native-image'),
+      message('compose-request', 'generated', true),
+    ];
+    const nativeImage = storedFile('native-image', 'native-image.png', {
+      bytes: 3,
+      context: FileContext.image_generation,
+      type: 'image/png',
+      messageId: 'generated',
+    });
+    const setup = restoreParams({
+      currentMessages: messages,
+      files: [nativeImage],
+      contents: new Map([[nativeImage.filepath, Buffer.from('png')]]),
+      client: api.client,
+    });
+
+    const result = await restoreContainerFiles(setup.params);
+
+    expect(result.restored).toEqual([
+      expect.objectContaining({ sourceFileId: 'native-image', filename: 'native-image.png' }),
+    ]);
+    expect(api.uploads[0].bytes).toEqual(Buffer.from('png'));
+    expect(result.instructions).toContain('native-image.png');
+  });
+
+  it('rejects a generated image without exact conversation scope', async () => {
+    const messages = [
+      message('root', null, true),
+      nativeImageMessage('generated', 'root', 'native-image'),
+    ];
+    const nativeImage = storedFile('native-image', 'native-image.png', {
+      context: FileContext.image_generation,
+      type: 'image/png',
+      conversationId: undefined,
+    });
+    const setup = restoreParams({
+      currentMessages: messages,
+      files: [nativeImage],
+      contents: new Map([[nativeImage.filepath, Buffer.from('png')]]),
+    });
+
+    const result = await restoreContainerFiles(setup.params);
+
+    expect(result.restored).toHaveLength(0);
+    expect(result.unavailable).toContainEqual({
+      sourceFileId: 'native-image',
+      reason: 'scope-mismatch',
+    });
+    expect(setup.getDownloadStream).not.toHaveBeenCalled();
   });
 
   it('rejects returned records outside the authenticated owner, tenant or conversation scope', async () => {
@@ -827,9 +913,10 @@ describe('durable workbook restoration across managed container replacement', ()
         contents: new Map([[workbook.filepath, workbookBytes]]),
         client: api.client,
       });
+      const getFiles = jest.fn(async () => [workbook]);
       const resources = createOpenAIResources({
         req: restoration.params.req,
-        getFiles: jest.fn(async () => [workbook]),
+        getFiles,
         getSkillByName: jest.fn(async () => null),
         listSkillFiles: jest.fn(async () => []),
         getStrategyFunctions: restoration.params.getStrategyFunctions,
@@ -845,6 +932,11 @@ describe('durable workbook restoration across managed container replacement', ()
       const prepareWorkspace = resources.loadTools(['prepare_workspace'], 'primary')[0];
 
       expect(inventory).toContain(workbook.file_id);
+      expect(getFiles).toHaveBeenCalledWith(
+        expect.any(Object),
+        null,
+        expect.stringContaining('context'),
+      );
       expect(api.uploads).toHaveLength(0);
       expect(followup.agent.tools).toEqual([]);
       expect(prepareWorkspace).toBeDefined();

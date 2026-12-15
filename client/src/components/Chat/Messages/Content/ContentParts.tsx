@@ -1,7 +1,7 @@
 import { memo, useRef, useMemo, useEffect, useCallback, useContext, Fragment } from 'react';
 import { useStore } from 'jotai';
 import { PendingSkillCall, Container } from '@librechat/chat/components';
-import { Constants, ContentTypes, FileContext, Tools } from 'librechat-data-provider';
+import { Constants, ContentTypes, Tools } from 'librechat-data-provider';
 import {
   hasParallelLanes,
   parallelLaneGroups,
@@ -48,6 +48,7 @@ import { useStoredSubagentHints } from '~/components/Chat/Subagents/attachments'
 import { ParallelContentRenderer, type PartWithIndex } from './ParallelContent';
 import { isPreviewedToolCallPart, PreviewedToolCallPart } from './hydration';
 import { MediaContext, MessageContext, SearchContext } from '~/Providers';
+import ContainerFiles, { isVisibleContainerFile } from './ContainerFiles';
 import MemoryArtifacts, { hasMemoryArtifacts } from './MemoryArtifacts';
 import { useMCPAppsPolicy } from '~/Providers/MCPAppsPolicyContext';
 import { selectToolCallUIResources } from '~/utils/mcpApps';
@@ -56,7 +57,6 @@ import EditContentParts from './EditContentParts';
 import { EmptyText, AgentUpdate } from './Parts';
 import ApprovalProvider from './ApprovalContext';
 import Sources from '~/components/Web/Sources';
-import ContainerFiles from './ContainerFiles';
 import ToolCallGroup from './ToolCallGroup';
 import { blocksLiveFold } from './live';
 import Part from './Part';
@@ -913,10 +913,17 @@ const ContentPartsBody = memo(function ContentPartsBody({
     [authorHeader, resumeAuthors, messageId],
   );
 
+  const hasNativeImageFailure =
+    content?.some(
+      (part) =>
+        part?.type === ContentTypes.ERROR && part[ContentTypes.ERROR] === 'native_image_failed',
+    ) ?? false;
   // Early return: no content to render AND no pending skill cards
-  const hasContainerFiles = attachments?.some(
-    (file) =>
-      'context' in file && file.context === FileContext.code_interpreter && !file.toolCallId,
+  const hasContainerFiles = attachments?.some((file) =>
+    isVisibleContainerFile(file, {
+      isSubmitting: effectiveIsSubmitting,
+      hasNativeImageFailure,
+    }),
   );
   if (!content && !hasPendingSkills && workspaceChanges.length === 0 && !hasContainerFiles) {
     return null;
@@ -1311,7 +1318,13 @@ const ContentPartsBody = memo(function ContentPartsBody({
     const parallelContent = (
       <>
         {!continuation && renderPendingSkills()}
-        {!nestedActivityPhase && !continuation && <ContainerFiles attachments={attachments} />}
+        {!nestedActivityPhase && !continuation && (
+          <ContainerFiles
+            attachments={attachments}
+            isSubmitting={effectiveIsSubmitting}
+            hasNativeImageFailure={hasNativeImageFailure}
+          />
+        )}
         <ParallelContentRenderer
           content={content}
           messageId={messageId}
@@ -1341,7 +1354,13 @@ const ContentPartsBody = memo(function ContentPartsBody({
   const sequentialContent = (
     <SearchContext.Provider value={{ searchResults }}>
       {!nestedActivityPhase && !continuation && <MemoryArtifacts attachments={attachments} />}
-      {!nestedActivityPhase && !continuation && <ContainerFiles attachments={attachments} />}
+      {!nestedActivityPhase && !continuation && (
+        <ContainerFiles
+          attachments={attachments}
+          isSubmitting={effectiveIsSubmitting}
+          hasNativeImageFailure={hasNativeImageFailure}
+        />
+      )}
       {!nestedActivityPhase && !continuation && renderPendingSkills()}
       {showEmptyCursor && (
         <Container>

@@ -206,7 +206,7 @@ export function createOpenAIResources(deps: NativeResourceDependencies): OpenAIR
               ],
             },
             null,
-            'file_id filename bytes user tenantId conversationId type source filepath storageKey expiredAt expiresAt',
+            'file_id filename bytes user tenantId conversationId messageId context type source filepath storageKey expiredAt expiresAt',
           ),
       });
       registerWorkspaceDefinition(agent, workspaceDefinition);

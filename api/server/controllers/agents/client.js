@@ -5235,6 +5235,7 @@ class AgentClient extends BaseClient {
           summarizationConfig: appConfig?.summarization,
           summarizeOnly: this.isCompactionTurn(),
           appConfig,
+          nativeImages: this.options.nativeImages,
           tokenCounter: nativeWorkspaces.documents?.wrapTokenCounter(tokenCounter) ?? tokenCounter,
           /** Bills subagent child-run model calls — foreground usage joins
            *  the parent batch, while detached usage is recorded per call and
@@ -5464,6 +5465,7 @@ class AgentClient extends BaseClient {
       /** An aborted/erroring run can still have completed compaction before
        * the failure; retain that model-visible state for actor reconciliation. */
       await this.options.runFiles?.close();
+      await this.options.nativeImages?.settle(this.contentParts);
       this.eventActorSummary =
         getLatestEventActorSummary(this.contentParts) ?? this.eventActorSummary;
       /** A run that never came to exist has no state of its own: keep the
@@ -5698,8 +5700,12 @@ class AgentClient extends BaseClient {
           modelBoundAgentFiles.push(...agent.agentContextAttachments);
         }
       }
+      const resumeDocumentConfig = AgentClient.prototype.getOnDemandFileConfig.call(this);
       const resumeContentProjection = await assertResumeRuntimeContentAllowed(
         {
+          restoreAttachmentHistory: resumeDocumentConfig != null,
+          nativeImages: this.options.nativeImages,
+          responseMessageId: this.responseMessageId,
           appConfig,
           conversationId: this.conversationId,
           targetMessageId: this.parentMessageId,
@@ -5929,9 +5935,9 @@ class AgentClient extends BaseClient {
       const nativeWorkspaces = await prepareNativeOpenAIWorkspaces({
         agents: rootAgents,
         documentInputs: prepareOnDemandDocumentInputs({
-          config: AgentClient.prototype.getOnDemandFileConfig.call(this),
+          config: resumeDocumentConfig,
           currentFiles: [],
-          historyRows: storedMessages,
+          historyRows: resumeContentProjection.attachmentHistory ?? storedMessages,
           historyHeadMessageId: this.parentMessageId,
         }),
         container: {
@@ -5944,7 +5950,7 @@ class AgentClient extends BaseClient {
           claim: db.claimOpenAIContainer,
           signal: abortController.signal,
         },
-        history: storedMessages,
+        history: resumeContentProjection.attachmentHistory ?? storedMessages,
         payload:
           Array.isArray(seedContent) && seedContent.length > 0
             ? [{ role: 'assistant', content: seedContent }]
@@ -6082,6 +6088,7 @@ class AgentClient extends BaseClient {
         tenantId: resolveRequestTenantId(this.options.req ?? {}),
         summarizationConfig: appConfig?.summarization,
         appConfig,
+        nativeImages: this.options.nativeImages,
         tokenCounter: nativeWorkspaces.documents?.wrapTokenCounter(tokenCounter) ?? tokenCounter,
         subagentUsageSink: createSubagentUsageSink(
           this.collectedUsage,
@@ -6213,6 +6220,7 @@ class AgentClient extends BaseClient {
       }
     } finally {
       await this.options.runFiles?.close();
+      await this.options.nativeImages?.settle(this.contentParts);
       this.eventActorSummary =
         getLatestEventActorSummary(this.contentParts) ?? this.eventActorSummary;
       /** A run that never came to exist has no state of its own: keep the

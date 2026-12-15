@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Tools } from 'librechat-data-provider';
+import { FileContext, Tools } from 'librechat-data-provider';
 import { Button, useLocalize, useRemScale } from '@librechat/client';
 import { Loader2, AlertCircle, Download, ChevronDown, Files as FilesIcon } from 'lucide-react';
 import type { TAttachment, TFile, TAttachmentMetadata } from 'librechat-data-provider';
@@ -24,6 +24,58 @@ const PLACEHOLDER_ROW_CLASS = `${TOOL_ROW_CLASSES} ${ARTIFACT_ROW_NAV_SPACING} t
 
 const COLLAPSED_MAX_HEIGHT = 320;
 const OVERFLOW_TOLERANCE = 1;
+
+type ImageGenerationPlaceholderStatus = 'pending' | 'failed';
+
+/** A native image has no tool-call part, so its attachment carries its live lifecycle. */
+const imageGenerationPlaceholderStatus = (
+  attachment: TAttachment,
+): ImageGenerationPlaceholderStatus | null => {
+  if (
+    !('context' in attachment) ||
+    attachment.context !== FileContext.image_generation ||
+    attachment.toolCallId
+  ) {
+    return null;
+  }
+  const { status } = attachment;
+  if (status === 'pending' || status === 'failed') {
+    return status;
+  }
+  /** A terminal image without the path/dimensions needed to draw it is an invalid result, not a
+   *  generic invisible file. Surface a safe failure instead of leaving an empty assistant row. */
+  if (!isImageAttachment(attachment)) {
+    return 'failed';
+  }
+  return null;
+};
+
+const ImageGenerationPlaceholder = memo(
+  ({ status }: { status: ImageGenerationPlaceholderStatus }) => {
+    const localize = useLocalize();
+    const pending = status === 'pending';
+    const label = localize(pending ? 'com_ui_generating' : 'com_ui_image_gen_failed');
+
+    return (
+      <div
+        role={pending ? 'status' : 'alert'}
+        aria-busy={pending}
+        className="border-border-light bg-surface-secondary text-text-secondary my-2 flex min-h-20 w-full max-w-lg items-center gap-3 rounded-lg border px-4 py-3 text-sm"
+      >
+        {pending ? (
+          <Loader2
+            className="size-5 shrink-0 animate-spin motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+        ) : (
+          <AlertCircle className="text-status-error size-5 shrink-0" aria-hidden="true" />
+        )}
+        <span>{label}</span>
+      </div>
+    );
+  },
+);
+ImageGenerationPlaceholder.displayName = 'ImageGenerationPlaceholder';
 
 /**
  * Row placeholder for a code-execution office file whose inline preview
@@ -437,6 +489,10 @@ export default function Attachment({ attachment }: { attachment?: TAttachment })
     return null;
   }
 
+  const imageGenerationStatus = imageGenerationPlaceholderStatus(attachment);
+  if (imageGenerationStatus != null) {
+    return <ImageGenerationPlaceholder status={imageGenerationStatus} />;
+  }
   if (isImageAttachment(attachment)) {
     return <ImageAttachment attachment={attachment} />;
   }
@@ -468,12 +524,21 @@ export function AttachmentGroup({ attachments }: { attachments?: TAttachment[] }
    * to the host's artifact card in place. */
   const panelRow: Array<{ attachment: TAttachment; artifactType: string | null }> = [];
   const mermaidArtifacts: TAttachment[] = [];
+  const imageGenerationPlaceholders: Array<{
+    attachment: TAttachment;
+    status: ImageGenerationPlaceholderStatus;
+  }> = [];
 
   attachments.forEach((attachment) => {
     if (attachment.type === Tools.web_search) {
       return;
     }
     if (isInternalSandboxArtifact(attachment)) {
+      return;
+    }
+    const imageGenerationStatus = imageGenerationPlaceholderStatus(attachment);
+    if (imageGenerationStatus != null) {
+      imageGenerationPlaceholders.push({ attachment, status: imageGenerationStatus });
       return;
     }
     if (isImageAttachment(attachment)) {
@@ -529,6 +594,12 @@ export function AttachmentGroup({ attachments }: { attachments?: TAttachment[] }
 
   return (
     <>
+      {imageGenerationPlaceholders.map(({ attachment, status }, index) => (
+        <ImageGenerationPlaceholder
+          status={status}
+          key={renderAttachmentKey('image-generation', attachment, index)}
+        />
+      ))}
       {groupedFileAttachments.length > 0 && (
         <FileAttachmentGroup attachments={groupedFileAttachments} />
       )}

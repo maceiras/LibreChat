@@ -7,6 +7,17 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-15
 
+- Add opt-in `nativeImages` to a custom Responses endpoint. Read the image
+  model from `IMAGE_GEN_OAI_MODEL` and limit the tool to the main chat for
+  the configured preset with provider billing and a positive balance.
+- Show generation progress and save a validated PNG even when the response
+  contains no text. Keep image bytes and provider image IDs out of chat
+  history. Reopen a selected version with `provide_files` or transfer it to
+  a document workspace on a later turn.
+- Checked JSON and streaming prices, duplicate events, interrupted streams,
+  storage failures, access controls, resume and the 32 MiB event limit.
+  The local Chromium test covers reload, download, editing, reopening the
+  original and balance changes with a simulated provider. Lighthouse passed.
 - Add opt-in `fileConfig.onDemand` for ordinary Responses chat attachments.
   Index PDF, Office, CSV and text uploads locally in a bounded worker. Send
   new images once and keep file references available after summarization.

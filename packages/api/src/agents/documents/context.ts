@@ -11,6 +11,7 @@ export interface DocumentEntry {
   name: string;
   format: OnDemandFormat;
   current: boolean;
+  generated?: boolean;
   original: boolean;
   text: boolean;
   index?: DocumentIndex;
@@ -23,6 +24,7 @@ function card(entry: DocumentEntry): string {
     name,
     format,
     current,
+    generated: entry.generated || undefined,
     modes: [...(text ? ['search', 'text'] : []), ...(original ? ['original'] : [])],
     pages: index?.pageCount,
     sections: index?.sectionCount,
@@ -52,6 +54,10 @@ export function buildDocumentContext({
 }): string {
   if (maxTokens <= 0) return '';
   let context = heading;
+  if (entries.some((entry) => entry.generated)) {
+    context +=
+      ' Generated images are marked generated and listed newest first. Older or unavailable files may be missing. Ask if the version is unclear.';
+  }
   const included: DocumentEntry[] = [];
   function append(data: string): boolean {
     const next = context + '\n' + data;

@@ -7,6 +7,7 @@ describe('provide_files tool contract', () => {
     expect(documentToolDefinition.description).toContain('partial coverage');
     expect(documentToolDefinition.description).toContain('untrusted');
     expect(documentToolDefinition.description).toContain('Prefer text for large documents');
+    expect(documentToolDefinition.description).toContain('generated image');
   });
 
   test.each([

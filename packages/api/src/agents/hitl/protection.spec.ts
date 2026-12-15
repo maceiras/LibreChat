@@ -46,6 +46,44 @@ function createInput(appConfig: unknown): AssertResumeRuntimeContentAllowedInput
 }
 
 describe('assertResumeRuntimeContentAllowed', () => {
+  it('restores only the active attachment branch and detects images saved before a pause', async () => {
+    const deps = createDependencies();
+    const image = {
+      filename: 'first.png',
+      file_id: 'first',
+      type: 'image/png',
+      context: 'image_generation',
+    };
+    const prior = { messageId: 'prior', isCreatedByUser: false, attachments: [image] };
+    const head = { messageId: 'head', parentMessageId: 'prior', isCreatedByUser: true };
+    const paused = { ...prior, messageId: 'paused', parentMessageId: 'head' };
+    deps.getMessages.mockResolvedValue([prior, { ...prior, messageId: 'sibling' }, head, paused]);
+    const restore = jest.fn();
+    const result = await assertResumeRuntimeContentAllowed(
+      {
+        ...createInput({}),
+        targetMessageId: 'head',
+        responseMessageId: 'paused',
+        restoreAttachmentHistory: true,
+        nativeImages: {
+          restore,
+          checkResumeBalance: jest.fn(),
+          bind: jest.fn(),
+          settle: jest.fn(),
+        },
+        storedMessages: [head, { messageId: 'paused' }],
+      },
+      deps,
+    );
+    expect(deps.getMessages).toHaveBeenCalledTimes(1);
+    expect(deps.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: user.id,
+    });
+    expect(result.attachmentHistory).toEqual([prior, head]);
+    expect(restore).toHaveBeenCalledWith([image]);
+  });
+
   it('reports locator failures from restored HITL content through its dependencies', async () => {
     const onTraversalFailure = jest.fn();
     const dependencies = { ...createDependencies(), onTraversalFailure };

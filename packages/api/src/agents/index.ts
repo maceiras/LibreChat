@@ -35,6 +35,7 @@ export * from './backgroundCompletion';
 export * from './backgroundClaims';
 export * from './backgroundCompletionWakeup';
 export * from './initialize';
+export * from './images';
 export * from './instructions';
 export * from './legacy';
 export * from './listing';

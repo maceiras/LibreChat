@@ -40,6 +40,7 @@ import type {
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { TextContentFragment } from '~/protection/types';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { NativeImages } from '../images';
 import {
   assertModelBoundContent,
   collectModelBoundHistoricalFileIdState,
@@ -51,7 +52,11 @@ import {
   getContentTraversalFragments,
   isContentTraversalProtected,
 } from '~/protection/adapters/nested';
-import { getResumeAgentSnapshot, getResumeContentInspection } from './inspection';
+import {
+  getResumeAgentSnapshot,
+  getResumeContentInspection,
+  getResumeMessagesForBranch,
+} from './inspection';
 import { extractStoredMessageContent } from '~/protection/adapters/submissions';
 import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
 import { isValidInstructionsPromptLink } from '../instructions/linked';
@@ -217,6 +222,9 @@ export interface AssertResumeRuntimeContentAllowedInput
     | 'isTemporary'
     | 'checkpointNamespace'
   > {
+  readonly restoreAttachmentHistory?: boolean;
+  readonly responseMessageId?: string;
+  readonly nativeImages?: NativeImages;
   readonly agents: NonNullable<ModelBoundContentInput['agents']>;
   readonly files: NonNullable<ModelBoundContentInput['files']>;
 }
@@ -227,6 +235,7 @@ export type ResumeRuntimeContentProtectionDependencies = Pick<
 >;
 
 export interface ResumeRuntimeContentProjection {
+  readonly attachmentHistory?: ResumeContentInspection['originalStoredMessages'];
   readonly resolvedFiles: ResumeContentInspection['hydratedFiles'];
   readonly checkpointFiles: ResumeContentInspection['hydratedFiles'];
 }
@@ -983,6 +992,47 @@ export async function assertResumeContentAllowed(
  * second boundary covers hydrated attachments and dynamic tool context assembled later.
  */
 export async function assertResumeRuntimeContentAllowed(
+  input: AssertResumeRuntimeContentAllowedInput,
+  dependencies: ResumeRuntimeContentProtectionDependencies,
+): Promise<ResumeRuntimeContentProjection> {
+  if (
+    (!input.restoreAttachmentHistory && !input.nativeImages) ||
+    !input.user?.id ||
+    !input.targetMessageId
+  ) {
+    return inspectResumeRuntime(input, dependencies);
+  }
+  // The checkpointer can contain only a summary. Share one owner-scoped read
+  // with the inspection pass, but expose only the ancestors of this turn.
+  const filter = { conversationId: input.conversationId, user: input.user.id };
+  const read = dependencies.getMessages(filter);
+  const [projection, rows] = await Promise.all([
+    inspectResumeRuntime(input, {
+      ...dependencies,
+      getMessages: (query) =>
+        query.conversationId === filter.conversationId && query.user === filter.user
+          ? read
+          : dependencies.getMessages(query),
+    }),
+    read,
+    input.nativeImages?.checkResumeBalance(),
+  ]);
+  const history = rows ?? [];
+  const response = history.find(
+    (row) =>
+      row.messageId === input.responseMessageId &&
+      row.isCreatedByUser === false &&
+      row.parentMessageId === input.targetMessageId,
+  );
+  input.nativeImages?.restore(response?.attachments);
+  const branch = getResumeMessagesForBranch(
+    [...input.storedMessages, ...history],
+    input.targetMessageId,
+  );
+  return { ...projection, attachmentHistory: branch.branch };
+}
+
+async function inspectResumeRuntime(
   input: AssertResumeRuntimeContentAllowedInput,
   dependencies: ResumeRuntimeContentProtectionDependencies,
 ): Promise<ResumeRuntimeContentProjection> {

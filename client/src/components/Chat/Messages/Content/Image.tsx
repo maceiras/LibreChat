@@ -54,6 +54,9 @@ const Image = ({
    *  share routes) are resolved against the API base so they load under a
    *  subpath deployment. */
   const absoluteImageUrl = useMemo(() => toAbsoluteFilePath(imagePath, apiBaseUrl()), [imagePath]);
+  const [paintedImageUrl, setPaintedImageUrl] = useState<string | null>(() =>
+    paintedUrls.has(absoluteImageUrl) ? absoluteImageUrl : null,
+  );
 
   const downloadImage = async () => {
     try {
@@ -93,7 +96,8 @@ const Image = ({
   const dims = width && height ? { width, height } : dimensionCache.get(absoluteImageUrl);
   const hasDimensions = !!(dims?.width && dims?.height);
   const heightStyle = hasDimensions ? computeHeightStyle(dims.width, dims.height) : undefined;
-  const showSkeleton = hasDimensions && !paintedUrls.has(absoluteImageUrl);
+  const isPainted = paintedImageUrl === absoluteImageUrl || paintedUrls.has(absoluteImageUrl);
+  const showSkeleton = hasDimensions && !isPainted;
 
   return (
     <div className={alignRight ? 'ms-auto' : undefined}>
@@ -114,7 +118,10 @@ const Image = ({
         <img
           alt={altText}
           src={absoluteImageUrl}
-          onLoad={() => paintedUrls.add(absoluteImageUrl)}
+          onLoad={() => {
+            paintedUrls.add(absoluteImageUrl);
+            setPaintedImageUrl(absoluteImageUrl);
+          }}
           className={cn(
             'relative block text-transparent',
             hasDimensions

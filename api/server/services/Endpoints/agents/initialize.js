@@ -7,6 +7,7 @@ const {
   resolveAdmittedCodeEnvironmentDecision,
   createConcurrencyLimiter,
   createOpenAIResources,
+  createNativeImages,
   loadSkillStates,
   resolveInitializationProjectContext,
   initializeAgent,
@@ -2076,18 +2077,19 @@ const initializeClientWithProvider = async ({
   );
   await primeAttachments([primaryConfig, ...agentConfigs.values()], { signal });
 
+  const openAIFileOptions = {
+    req,
+    getStrategyFunctions,
+    getRetentionExpiry,
+    createFile: db.createFile,
+    findFileById: db.findFileById,
+    enqueueStoredUploadCleanup,
+    imageSource: getFileStrategy(req.config, { isImage: true }),
+  };
   const eventHandlers = getDefaultHandlers({
     res,
     artifactPromises,
-    openAIFileOptions: {
-      req,
-      getStrategyFunctions,
-      getRetentionExpiry,
-      createFile: db.createFile,
-      findFileById: db.findFileById,
-      enqueueStoredUploadCleanup,
-      imageSource: getFileStrategy(req.config, { isImage: true }),
-    },
+    openAIFileOptions,
     contentParts,
     stepMap,
     toolInputValidationErrors,
@@ -2124,6 +2126,16 @@ const initializeClientWithProvider = async ({
     openAIResources,
     invokedSkillIdentities,
     agent: primaryConfig,
+    nativeImages: createNativeImages({
+      ...openAIFileOptions,
+      spec: endpointOption.spec,
+      model: process.env.IMAGE_GEN_OAI_MODEL,
+      findBalanceByUser: db.findBalanceByUser,
+      scheduled: req._isScheduledFire,
+      endpointTokenConfig: primaryConfig.endpointTokenConfig,
+      emitAttachment: createAttachmentEmitter({ res, streamId, jobCreatedAt }),
+      artifactPromises,
+    }),
     spec: endpointOption.spec,
     traceContext: { modelLabel: endpointOption.model_parameters?.modelLabel },
     iconURL: endpointOption.iconURL,

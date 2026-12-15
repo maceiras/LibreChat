@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { FileContext } from 'librechat-data-provider';
 import { render, screen, fireEvent } from '@testing-library/react';
 import type { TAttachment } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
@@ -16,6 +17,8 @@ const TRANSLATIONS: Record<string, string> = {
   com_ui_n_files: '{{0}} files',
   com_ui_show_n_files: 'Show {{0}} files',
   com_ui_hide_n_files: 'Hide {{0}} files',
+  com_ui_generating: 'Generating...',
+  com_ui_image_gen_failed: 'Image generation failed',
 };
 
 jest.mock('@librechat/client', () => ({
@@ -48,9 +51,15 @@ function file(overrides: Record<string, unknown> = {}): TAttachment {
   } as TAttachment;
 }
 
-function renderRow(ui: ReactElement, host?: Partial<FilesHost>) {
+function renderRow(
+  ui: ReactElement,
+  host?: Partial<FilesHost>,
+  partsHost?: Parameters<typeof createMessagePartsHost>[0],
+) {
   const tree = (
-    <MessagePartsHostProvider host={createMessagePartsHost()}>{ui}</MessagePartsHostProvider>
+    <MessagePartsHostProvider host={createMessagePartsHost(partsHost)}>
+      {ui}
+    </MessagePartsHostProvider>
   );
   if (host == null) {
     return render(tree);
@@ -124,6 +133,37 @@ describe('Attachment', () => {
 
     expect(container).toBeEmptyDOMElement();
   });
+
+  it('draws the native image lifecycle without requiring a tool call or filepath', () => {
+    renderRow(
+      <Attachment
+        attachment={file({
+          context: FileContext.image_generation,
+          toolCallId: undefined,
+          filepath: '',
+          status: 'pending',
+        })}
+      />,
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('Generating...');
+    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
+  });
+
+  it('surfaces a safe failure for an invalid native image result', () => {
+    renderRow(
+      <Attachment
+        attachment={file({
+          context: FileContext.image_generation,
+          toolCallId: undefined,
+          filepath: '',
+          status: 'ready',
+        })}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Image generation failed');
+  });
 });
 
 describe('AttachmentGroup', () => {
@@ -171,5 +211,33 @@ describe('AttachmentGroup', () => {
 
     expect(screen.queryByRole('button', { name: /files$/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'results.zip' })).toBeInTheDocument();
+  });
+
+  it('renders a ready native image inline without a toolCallId', () => {
+    renderRow(
+      <AttachmentGroup
+        attachments={[
+          file({
+            context: FileContext.image_generation,
+            toolCallId: undefined,
+            filename: 'image.png',
+            filepath: '/images/image.png',
+            type: 'image/png',
+            width: 1024,
+            height: 1024,
+            status: 'ready',
+          }),
+        ]}
+      />,
+      undefined,
+      {
+        renderImage: ({ imagePath, altText }) => <img src={imagePath} alt={altText} />,
+      },
+    );
+
+    expect(screen.getByRole('img', { name: 'image.png' })).toHaveAttribute(
+      'src',
+      '/images/image.png',
+    );
   });
 });
