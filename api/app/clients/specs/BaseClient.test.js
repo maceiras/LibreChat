@@ -3446,7 +3446,17 @@ describe('BaseClient', () => {
       expect(JSON.stringify(message)).not.toContain('forged owner text');
     });
 
-    test('materializes a disabled on-demand index only in the owner-scoped turn copy', async () => {
+    test('materializes a disabled index only in the owner-scoped turn copy for a text route', async () => {
+      const agent = { provider: EModelEndpoint.openAI };
+      TestClient.options.agent = {
+        ...agent,
+        deliveryRouting: resolveTurnDeliveryRouting({
+          agent,
+          config: {
+            fileConfig: { defaultLLMDeliveryPath: { overrides: { 'application/pdf': 'text' } } },
+          },
+        }),
+      };
       const indexedPdf = {
         ...ownerFile,
         filename: 'indexed.pdf',
@@ -3507,12 +3517,17 @@ describe('BaseClient', () => {
     });
 
     test('materializes only the disabled format while another format remains on-demand', async () => {
+      const agent = { provider: EModelEndpoint.openAI };
+      TestClient.options.agent = {
+        ...agent,
+        deliveryRouting: resolveTurnDeliveryRouting({ agent }),
+      };
       const pdf = {
         ...ownerFile,
         file_id: 'historical-pdf',
         filename: 'historical.pdf',
         type: 'application/pdf',
-        llmDeliveryPath: 'provider',
+        llmDeliveryPath: 'text',
         metadata: { destinationChosen: false, onDemand: true, pageCount: 12 },
       };
       const image = {
@@ -3588,9 +3603,14 @@ describe('BaseClient', () => {
       expect(TestClient.authorizedHistoricalFiles.get(pdf.file_id)).toEqual(
         expect.objectContaining({
           text: '[page 1]\ndisabled PDF format fallback',
-          llmDeliveryPath: 'text',
+          llmDeliveryPath: 'provider',
         }),
       );
+      expect(
+        TestClient.getTextContextAttachments([
+          TestClient.authorizedHistoricalFiles.get(pdf.file_id),
+        ]),
+      ).toEqual([]);
       expect(TestClient.authorizedHistoricalFiles.get(image.file_id)).not.toHaveProperty(
         'onDemand',
       );
@@ -3599,13 +3619,13 @@ describe('BaseClient', () => {
       ]);
     });
 
-    test('rehydrates the current fallback after its turn delivery path was resolved', async () => {
+    test('rehydrating an indexed PDF preserves the provider route resolved for this turn', async () => {
       const current = {
         ...ownerFile,
         filename: 'current.pdf',
         type: 'application/pdf',
         llmDeliveryPath: 'provider',
-        metadata: { destinationChosen: false, onDemand: true, pageCount: 1 },
+        metadata: { destinationChosen: false, onDemand: true, pageCount: 12 },
       };
       getFiles.mockResolvedValueOnce([
         {
@@ -3621,7 +3641,7 @@ describe('BaseClient', () => {
             estimatedTokens: 2,
             textAvailable: true,
             originalAvailable: true,
-            pageCount: 1,
+            pageCount: 12,
             truncated: false,
             segments: [
               {

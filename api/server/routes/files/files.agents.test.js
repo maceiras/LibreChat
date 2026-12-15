@@ -54,7 +54,6 @@ jest.mock('@librechat/api', () => {
     ...actual,
     assertUploadContentAllowed: jest.fn(actual.assertUploadContentAllowed),
     authorizeOnDemandUpload: jest.fn(),
-    authorizePdfPageRouting: jest.fn(),
     refreshS3FileUrls: jest.fn(),
   };
 });
@@ -82,7 +81,6 @@ const { processAgentFileUpload } = require('~/server/services/Files/process');
 const {
   assertUploadContentAllowed,
   authorizeOnDemandUpload,
-  authorizePdfPageRouting,
   UninspectableFileError,
   SpreadsheetBusyError,
   SpreadsheetLimitError,
@@ -580,7 +578,7 @@ describe('File Routes - Agent Files Endpoint', () => {
       expect(processAgentFileUpload).not.toHaveBeenCalled();
     });
 
-    it('does not route a PDF before target-agent authorization succeeds', async () => {
+    it('does not authorize on-demand processing before target-agent authorization succeeds', async () => {
       await createAgent({
         id: agentCustomId,
         name: 'Test Agent',
@@ -607,15 +605,14 @@ describe('File Routes - Agent Files Endpoint', () => {
 
       expect(response.status).toBe(403);
       expect(authorizeOnDemandUpload).not.toHaveBeenCalled();
-      expect(authorizePdfPageRouting).not.toHaveBeenCalled();
       expect(processAgentFileUpload).not.toHaveBeenCalled();
     });
 
-    it('returns a 403 when page routing cannot authorize its context destination', async () => {
+    it('returns a 403 when on-demand processing cannot authorize its context destination', async () => {
       const denied = Object.assign(new Error('Forbidden: Insufficient permissions'), {
         userErrorStatusCode: 403,
       });
-      authorizePdfPageRouting.mockRejectedValueOnce(denied);
+      authorizeOnDemandUpload.mockRejectedValueOnce(denied);
       const testApp = createAppWithUser(
         authorId,
         SystemRoles.USER,
@@ -633,89 +630,60 @@ describe('File Routes - Agent Files Endpoint', () => {
       });
 
       expect(response.status).toBe(403);
-      expect(authorizePdfPageRouting).toHaveBeenCalledWith(
+      expect(authorizeOnDemandUpload).toHaveBeenCalledWith(
         expect.objectContaining({
           metadata: expect.objectContaining({ endpoint: 'openAI', message_file: true }),
+          checkUploadPermission: expect.any(Function),
         }),
       );
       expect(processAgentFileUpload).not.toHaveBeenCalled();
     });
 
-    /* The PDF.js suite covers the real 9/10-page boundary. This route test isolates the
-     * ordering contract between that policy decision and content preflight. */
-    it.each([
-      [9, false, undefined, 400],
-      [10, true, EToolResources.context, 200],
-    ])(
-      'runs extracted-text preflight against the effective destination for a %i-page ordinary PDF',
-      async (_pageCount, routedToText, expectedToolResource, expectedStatus) => {
-        authorizePdfPageRouting.mockImplementationOnce(async ({ metadata }) => {
-          if (!routedToText) {
-            return false;
-          }
-          metadata.tool_resource = EToolResources.context;
-          return true;
-        });
-        const readFile = jest
-          .spyOn(fs, 'readFile')
-          .mockResolvedValueOnce(Buffer.from([0, 255, 0, 80, 68, 70]));
-        const testApp = createAppWithUser(
-          authorId,
-          SystemRoles.USER,
-          {
-            fileConfig: {
-              endpoints: {
-                openAI: {
-                  defaultLLMDeliveryPath: { overrides: { 'application/pdf': 'provider' } },
-                },
-              },
-            },
-            filters: {
-              files: {
-                pii: {
-                  fields: ['extracted_text'],
-                  uninspectable: 'block',
-                },
+    it('fails closed on an uninspectable provider PDF when on-demand processing is disabled', async () => {
+      authorizeOnDemandUpload.mockResolvedValueOnce(false);
+      const readFile = jest
+        .spyOn(fs, 'readFile')
+        .mockResolvedValueOnce(Buffer.from([0, 255, 0, 80, 68, 70]));
+      const testApp = createAppWithUser(
+        authorId,
+        SystemRoles.USER,
+        {
+          filters: {
+            files: {
+              pii: {
+                fields: ['extracted_text'],
+                uninspectable: 'block',
               },
             },
           },
-          { originalname: 'report.pdf', mimetype: 'application/pdf' },
+        },
+        { originalname: 'report.pdf', mimetype: 'application/pdf' },
+      );
+
+      try {
+        const response = await request(testApp).post('/files').send({
+          endpoint: 'openAI',
+          message_file: true,
+          file_id: uuidv4(),
+        });
+
+        expect(response.status).toBe(400);
+        expect(assertUploadContentAllowed).toHaveBeenCalledWith(
+          expect.objectContaining({ toolResource: undefined }),
         );
+        expect(response.body).toEqual({
+          error: 'content_filter_uninspectable',
+          message: 'Submitted file content could not be inspected before processing.',
+          source: 'file',
+          field: 'extracted_text',
+        });
+        expect(processAgentFileUpload).not.toHaveBeenCalled();
+      } finally {
+        readFile.mockRestore();
+      }
+    });
 
-        try {
-          const response = await request(testApp).post('/files').send({
-            endpoint: 'openAI',
-            message_file: true,
-            file_id: uuidv4(),
-          });
-
-          expect(response.status).toBe(expectedStatus);
-          expect(assertUploadContentAllowed).toHaveBeenCalledTimes(1);
-          expect(assertUploadContentAllowed.mock.calls[0][0].toolResource).toBe(
-            expectedToolResource,
-          );
-          if (routedToText) {
-            expect(processAgentFileUpload).toHaveBeenCalledWith(
-              expect.objectContaining({
-                metadata: expect.objectContaining({ tool_resource: EToolResources.context }),
-              }),
-            );
-          } else {
-            expect(response.body).toEqual({
-              error: 'content_filter_uninspectable',
-              message: 'Submitted file content could not be inspected before processing.',
-              source: 'file',
-              field: 'extracted_text',
-            });
-            expect(processAgentFileUpload).not.toHaveBeenCalled();
-          }
-        } finally {
-          readFile.mockRestore();
-        }
-      },
-    );
-
-    it('uses on-demand routing before the legacy PDF page rule', async () => {
+    it('applies on-demand routing before content preflight', async () => {
       authorizeOnDemandUpload.mockImplementationOnce(async ({ req, metadata }) => {
         metadata.tool_resource = EToolResources.context;
         req.onDemandUpload = { config: {}, format: 'pdf' };
@@ -736,7 +704,6 @@ describe('File Routes - Agent Files Endpoint', () => {
 
       expect(response.status).toBe(200);
       expect(authorizeOnDemandUpload).toHaveBeenCalledTimes(1);
-      expect(authorizePdfPageRouting).not.toHaveBeenCalled();
       expect(assertUploadContentAllowed).toHaveBeenCalledWith(
         expect.objectContaining({ toolResource: EToolResources.context }),
       );

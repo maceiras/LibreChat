@@ -11,7 +11,6 @@ export default defineConfig({
     'src/telemetry.ts',
     'src/credentials.ts',
     'src/sdk.ts',
-    'src/pdfworker.ts',
     'src/files/ondemand/ondemand-worker.ts',
     'src/agents/files/edit-worker.ts',
     'src/auth/hash-worker.ts',

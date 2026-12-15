@@ -1123,22 +1123,14 @@ describe('retained code destination', () => {
   });
 });
 
-it('keeps indexed PDF page protection through re-resolution against a native provider', () => {
+it('re-resolves an indexed PDF against the current provider regardless of page count', () => {
   const routing = { endpoint: 'openAI', useResponsesApi: true };
-  const pdf = { type: 'application/pdf', llmDeliveryPath: 'text' };
-  for (const pageCount of [10, 53, undefined]) {
-    expect(
-      resolveStoredTurnPath(routing, { ...pdf, metadata: { onDemand: true, pageCount } }),
-    ).toBe('text');
+  for (const pageCount of [9, 10, 53]) {
+    const indexedPdf = {
+      type: 'application/pdf',
+      llmDeliveryPath: 'text',
+      metadata: { destinationChosen: false, onDemand: true, pageCount },
+    } as const;
+    expect(resolveStoredTurnPath(routing, indexedPdf)).toBe('provider');
   }
-  expect(
-    resolveStoredTurnPath(routing, { ...pdf, metadata: { onDemand: true, pageCount: 9 } }),
-  ).toBe('provider');
-  expect(
-    resolveStoredTurnPath(routing, {
-      ...pdf,
-      llmDeliveryPath: 'provider',
-      metadata: { onDemand: true, pageCount: 20, destinationChosen: true },
-    }),
-  ).toBe('provider');
 });

@@ -18,7 +18,6 @@ const {
   createCodeExecutionRouteKey,
   getCodeExecutionBaseUrl,
   authorizeOnDemandUpload,
-  authorizePdfPageRouting,
   assertUploadContentAllowed,
   hasActiveFilePolicy,
   sanitizeFilename,
@@ -861,20 +860,12 @@ const handleFileUpload = async (req, res) => {
       return;
     }
 
-    const onDemandRouted = await authorizeOnDemandUpload({
+    await authorizeOnDemandUpload({
       req,
       metadata,
       checkUploadPermission: (toolResource) =>
         checkToolResourceUploadPermission({ req, toolResource, getRoleByName }),
     });
-    if (!onDemandRouted) {
-      await authorizePdfPageRouting({
-        req,
-        metadata,
-        checkUploadPermission: (toolResource) =>
-          checkToolResourceUploadPermission({ req, toolResource, getRoleByName }),
-      });
-    }
 
     /* Same destination the processing path will use: a unified upload routed to text
      * becomes a context resource, and the preflight must account for that extraction

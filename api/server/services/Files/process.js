@@ -40,7 +40,6 @@ const {
   extractInspectableFileText,
   extractOnDemandUpload,
   assertExtractedTextInspectable,
-  getOnDemandFallbackDeliveryPath,
   getOnDemandText,
   getFileExtractionLogDetails,
   getUploadExtractedTextPlan,
@@ -1156,8 +1155,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
           embedded,
           height,
           width,
-          llmDeliveryPath:
-            onDemand == null ? 'text' : getOnDemandFallbackDeliveryPath(onDemand, llmDeliveryPath),
+          llmDeliveryPath: onDemand == null ? 'text' : llmDeliveryPath,
         }),
         metadata: {
           ...uploadChoiceMetadata,

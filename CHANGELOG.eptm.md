@@ -13,9 +13,13 @@ and compatibility, limitations, and validation notes when available.
 - Let the model call `provide_files` for local BM25 search, located text
   with a continuation cursor, or selected PDF pages and compatible originals.
   Recheck access and share budgets across concurrent calls. Preserve explicit
-  destinations and the large-PDF text route when disabled.
+  destinations.
+- Remove the separate PDF page-count worker and upload threshold. Outside
+  on-demand reading, PDF delivery follows the configured LibreChat route
+  regardless of page count. The per-turn limit on requested PDF pages still
+  applies to `provide_files`.
 - Checked upload, index privacy, routing, history, parallel reads, tool
-  execution with simulated Responses, the compiled PDF worker, package builds,
+  execution with simulated Responses, the compiled on-demand worker, package builds,
   TypeScript, lint and Lighthouse. No live provider evaluation.
 
 ## 2026-12-14

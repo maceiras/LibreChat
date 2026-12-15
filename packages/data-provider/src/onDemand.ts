@@ -1,9 +1,6 @@
 import { z } from 'zod';
 import { normalizeEndpointName } from './utils';
 
-/** Shared with the legacy upload route and re-resolution after disabling on-demand reading. */
-export const PDF_TEXT_FROM_PAGE_COUNT = 10;
-
 const formats = ['pdf', 'image', 'docx', 'pptx', 'xlsx', 'csv', 'text', 'document'] as const;
 export type OnDemandFormat = (typeof formats)[number];
 

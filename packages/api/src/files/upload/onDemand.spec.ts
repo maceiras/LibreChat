@@ -6,7 +6,6 @@ import type { DocumentIndex } from 'librechat-data-provider';
 import {
   authorizeOnDemandUpload,
   extractOnDemandUpload,
-  getOnDemandFallbackDeliveryPath,
   materializeOnDemandFallback,
 } from './onDemand';
 
@@ -121,12 +120,7 @@ describe('on-demand upload routing', () => {
 });
 
 describe('on-demand legacy fallback', () => {
-  it('keeps small PDFs on their previous route and large PDFs off the provider route', () => {
-    expect(getOnDemandFallbackDeliveryPath(pdfIndex(9), 'provider')).toBe('provider');
-    expect(getOnDemandFallbackDeliveryPath(pdfIndex(10), 'provider')).toBe('text');
-  });
-
-  it('materializes text without carrying the private index across the boundary', () => {
+  it('materializes text without changing delivery or carrying the private index', () => {
     const result = materializeOnDemandFallback({
       file_id: 'file-pdf',
       filename: 'report.pdf',
@@ -138,7 +132,7 @@ describe('on-demand legacy fallback', () => {
     expect(result).not.toHaveProperty('onDemand');
     expect(result).toMatchObject({
       text: '[page 1]\nprivate text',
-      llmDeliveryPath: 'text',
+      llmDeliveryPath: 'provider',
     });
   });
 });

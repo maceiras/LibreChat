@@ -24,7 +24,6 @@ export * from './provision';
 export * from './upload/routing';
 export * from './upload/diagnostics';
 export * from './upload/fallback';
-export * from './upload/pdf';
 export * from './upload/onDemand';
 export * from './ondemand/types';
 export * from './rag';

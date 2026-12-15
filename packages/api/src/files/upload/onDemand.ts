@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
 import {
-  PDF_TEXT_FROM_PAGE_COUNT,
   EToolResources,
   getOnDemandFileConfig,
   getOnDemandFormat,
@@ -127,20 +126,6 @@ export function getOnDemandText(index: DocumentIndex): string {
 
 type DeliveryPath = 'provider' | 'text' | 'none';
 
-/** Preserve the pre-feature route, except for PDFs covered by the existing large-page guard. */
-export function getOnDemandFallbackDeliveryPath(
-  index: DocumentIndex,
-  previousPath: DeliveryPath,
-): DeliveryPath {
-  if (
-    index.format === 'pdf' &&
-    (index.pageCount == null || index.pageCount >= PDF_TEXT_FROM_PAGE_COUNT)
-  ) {
-    return 'text';
-  }
-  return previousPath;
-}
-
 export interface StoredOnDemandFallbackFile {
   onDemand?: DocumentIndex;
   metadata?: { onDemand?: boolean } | null;
@@ -162,6 +147,5 @@ export function materializeOnDemandFallback<T extends StoredOnDemandFallbackFile
   return {
     ...publicFile,
     text: getOnDemandText(onDemand),
-    llmDeliveryPath: getOnDemandFallbackDeliveryPath(onDemand, file.llmDeliveryPath ?? 'none'),
   };
 }

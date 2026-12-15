@@ -217,7 +217,7 @@ const file: Schema<IMongoFile> = new Schema(
         type: Boolean,
         default: undefined,
       },
-      /** Used to preserve the existing large-PDF route if on-demand reading is disabled. */
+      /** Non-sensitive count retained for attachment telemetry and admission reporting. */
       pageCount: {
         type: Number,
         min: 1,

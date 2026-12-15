@@ -271,7 +271,7 @@ export type TFile = {
     destinationChosen?: boolean;
     /** The original has a private local index available to trusted readers. */
     onDemand?: boolean;
-    /** Non-sensitive PDF page count used to preserve large-document routing. */
+    /** Non-sensitive PDF page count used by attachment telemetry. */
     pageCount?: number;
     /** The type the delivery route was resolved against, when conversion changed it. */
     routingMimeType?: string;

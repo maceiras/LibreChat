@@ -138,11 +138,6 @@ jest.mock('@librechat/api', () => {
     getOnDemandText: jest.fn((index) =>
       index.segments.map((segment) => `[${segment.reference}]\n${segment.text}`).join('\n\n'),
     ),
-    getOnDemandFallbackDeliveryPath: jest.fn((index, previousPath) =>
-      index.format === 'pdf' && (index.pageCount == null || index.pageCount >= 10)
-        ? 'text'
-        : previousPath,
-    ),
     getUploadExtractedTextPlan,
     UPLOAD_EXTRACTED_TEXT_PLANS,
     getFileExtractionLogDetails,
