@@ -136,14 +136,10 @@ export function toAbsoluteFilePath(path: string, baseUrl: string): string {
  * already an address rather than a name — anything carrying a scheme, or a
  * root-relative path this app serves.
  *
- * A scheme is never looked up, `sandbox:` included. react-markdown's default
- * `urlTransform` allows only http/https/irc/mailto/xmpp, so a `sandbox:`
- * source is blanked before the image component ever sees it; treating it as a
- * name here would claim a file the renderer cannot display. Supporting that
- * form needs a `urlTransform` on the markdown pipeline first. The last case matters: an author writing
- * `/api/files/…/chart.png` addressed one specific file, and reducing that to
- * `chart.png` could resolve it to a different attachment sharing the leaf and
- * display the wrong image.
+ * MarkdownImage resolves validated `sandbox:` paths separately so an exact
+ * nested path can disambiguate files with the same name. Likewise, reducing
+ * an explicit `/api/files/…/chart.png` to its basename could select a
+ * different attachment.
  */
 function mediaKeyFromSource(src: string): string {
   if (ABSOLUTE_SOURCE_PATTERN.test(src) || SERVED_PATH_PATTERN.test(src)) {

@@ -1,5 +1,7 @@
 import { defaultUrlTransform } from 'react-markdown';
+import { imageExtRegex } from 'librechat-data-provider';
 import type { TAttachment } from 'librechat-data-provider';
+import type { Element } from 'hast';
 
 const SANDBOX_ROOT = 'sandbox:/mnt/data/';
 
@@ -30,8 +32,22 @@ export const getSandboxArtifactPath = (href: string): string | undefined => {
   return path;
 };
 
-export const markdownUrlTransform = (value: string, key: string): string =>
-  key === 'href' && value.startsWith('sandbox:') ? value : defaultUrlTransform(value);
+export const markdownUrlTransform = (
+  value: string,
+  key: string,
+  node?: Pick<Element, 'tagName'>,
+): string => {
+  if (key === 'href' && value.startsWith('sandbox:')) {
+    return value;
+  }
+  if (key === 'src' && node?.tagName === 'img') {
+    const path = getSandboxArtifactPath(value);
+    if (path && imageExtRegex.test(path)) {
+      return value;
+    }
+  }
+  return defaultUrlTransform(value);
+};
 
 export const resolveSandboxAttachment = (
   href: string,

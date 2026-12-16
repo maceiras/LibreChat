@@ -324,20 +324,23 @@ export const img: React.ElementType = memo(function MarkdownImage({
   className,
   style,
 }: TImageProps) {
-  // Get the base URL from the API endpoints
   const baseURL = apiBaseUrl();
-  /** A model writing `![DTI](5_dti.png)` is naming a file its run produced,
-   *  not a path the browser can fetch. Resolving the reference against the
-   *  turn's attachments is what turns those into the chart instead of a
-   *  broken-image glyph; an unmatched source keeps its original behavior. */
-  const { attachmentsByName } = useMediaContext();
+  const { attachments, attachmentsByName } = useMediaContext();
 
   const fixedSrc = useMemo(() => {
     if (!src) return src;
+    // A sandbox URI can only be displayed through this message's stored attachment.
+    if (src.startsWith('sandbox:')) {
+      const file = resolveSandboxAttachment(src, attachments);
+      return file?.filepath ? toAbsoluteFilePath(file.filepath, baseURL) : undefined;
+    }
     const resolved = resolveInlineMedia(src, attachmentsByName)?.filepath ?? src;
     return toAbsoluteFilePath(resolved, baseURL);
-  }, [src, baseURL, attachmentsByName]);
+  }, [src, baseURL, attachments, attachmentsByName]);
 
+  if (!fixedSrc) {
+    return alt ? <span>{alt}</span> : null;
+  }
   return <img src={fixedSrc} alt={alt} title={title} className={className} style={style} />;
 });
 img.displayName = 'MarkdownImage';

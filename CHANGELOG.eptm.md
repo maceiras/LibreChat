@@ -5,6 +5,16 @@ Current base: LibreChat `v0.8.9` (`d4e85d220`). Entries are listed newest first.
 Features are grouped by integration date, with commit references, behavior changes,
 and compatibility, limitations, and validation notes when available.
 
+## 2026-12-16
+
+- Render Markdown images under `sandbox:/mnt/data/` where the assistant placed
+  them. Resolve each image against the current message's stored attachments
+  and keep the gallery and download links. Show the description when a
+  reference is missing, ambiguous or invalid.
+- Verified both Markdown renderers, late attachment delivery and saved
+  messages. A local replay matched four inline charts to the four gallery
+  images. Client tests, TypeScript, lint, Docker build and Lighthouse passed.
+
 ## 2026-12-15
 
 - Add opt-in `nativeImages` to a custom Responses endpoint. Read the image

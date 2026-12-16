@@ -18,7 +18,9 @@ const chart: TAttachment = {
 
 const renderImage = (src: string, attachments?: TAttachment[]) => {
   const { container } = render(
-    <MediaContext.Provider value={{ attachmentsByName: buildAttachmentsByName(attachments) }}>
+    <MediaContext.Provider
+      value={{ attachments, attachmentsByName: buildAttachmentsByName(attachments) }}
+    >
       <MarkdownImage src={src} alt="DTI" />
     </MediaContext.Provider>,
   );
@@ -36,14 +38,12 @@ describe('markdown img', () => {
     expect(renderImage('/mnt/data/5_dti.png', [chart])).toHaveAttribute('src', served);
   });
 
-  it('leaves a sandbox: scheme unresolved', () => {
-    // react-markdown's default urlTransform allows only http/https/irc/mailto/
-    // xmpp, so this source is blanked before `img` is called at all. Resolving
-    // it here would only be reachable from a test that skips the pipeline.
-    expect(renderImage('sandbox:/mnt/data/5_dti.png', [chart])).toHaveAttribute(
-      'src',
-      'sandbox:/mnt/data/5_dti.png',
-    );
+  it('uses the served attachment URL for a sandbox image on a separate API origin', () => {
+    expect(renderImage('sandbox:/mnt/data/5_dti.png', [chart])).toHaveAttribute('src', served);
+  });
+
+  it('never sends an unresolved sandbox reference to the browser', () => {
+    expect(renderImage('sandbox:/mnt/data/5_dti.png')).toBeNull();
   });
 
   it('keeps an explicitly addressed server path over a same-named attachment', () => {
