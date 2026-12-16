@@ -17,6 +17,7 @@ import { hasWorkspaceCollision, registerWorkspaceDefinition } from '../commons';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { readDocument, DocumentReadError } from '~/files/ondemand/read';
 import { documentToolDefinition, parseDocumentRequest } from './tool';
+import { hasActiveFileFieldPolicy } from '~/protection/files';
 import { searchDocument } from '~/files/ondemand/search';
 import { createDocumentStore } from './files';
 import { throwIfAborted } from '../transfer';
@@ -105,6 +106,7 @@ export function createDocumentResources(deps: DocumentDependencies) {
         config,
         conversationId,
         agent.deliveryRouting.endpoint,
+        inputs.codeOutputMessageIds,
       );
       const [tokenCount, currentFiles, history] = await Promise.all([
         Tokenizer.createExactTokenCounter('o200k_base'),
@@ -234,6 +236,17 @@ export function createDocumentResources(deps: DocumentDependencies) {
             (!pageCount && Math.ceil(file.bytes / 3) * 4 > bytes.remaining())
           ) {
             return failure(tc, noRoom);
+          }
+          // Generated documents have no upload-time index. Apply the same configured
+          // extracted-text checks before passing their originals to the provider.
+          if (
+            entry.generated &&
+            entry.text &&
+            !entry.index &&
+            hasActiveFileFieldPolicy(req.config?.filters, ['extracted_text'])
+          ) {
+            entry.index = await store.indexFor(file, active);
+            active.throwIfAborted();
           }
           inspect([
             {

@@ -6,7 +6,7 @@ import { FileContext } from 'librechat-data-provider';
 import { Providers, StandardGraph } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { OpenAIClientOptions, ToolExecuteBatchRequest } from '@librechat/agents';
-import type { OnDemandFileInput } from 'librechat-data-provider';
+import type { FiltersConfig, OnDemandFileInput } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { OpenAIWorkspaceAgent } from '../workspaces';
 import type { ServerRequest } from '~/types';
@@ -56,10 +56,14 @@ async function setup({
   query = 'Quelles sont les caractéristiques ?',
   toolCalls = [],
   attachment,
+  codeOutput = false,
+  filters,
   imageRecord,
   imageData = image,
 }: {
   attachment?: { filename: string; mimeType: string; data: Buffer };
+  codeOutput?: boolean;
+  filters?: FiltersConfig;
   imageRecord?: Partial<IMongoFile>;
   imageData?: Buffer;
   current?: string[];
@@ -69,18 +73,25 @@ async function setup({
   query?: string;
   toolCalls?: Record<string, unknown>[];
 } = {}) {
-  const index = await extractDocument({
-    fileId: 'doc',
-    ...(attachment ?? { filename: 'notes.txt', mimeType: 'text/plain', data: Buffer.from(plain) }),
-  });
-  const doc = row('doc', index.mimeType, index.bytes, index.filename);
-  doc.onDemand = index;
+  const source = attachment ?? {
+    filename: 'notes.txt',
+    mimeType: 'text/plain',
+    data: Buffer.from(plain),
+  };
+  const doc = row('doc', source.mimeType, source.data.length, source.filename);
+  if (codeOutput) {
+    doc.context = FileContext.code_interpreter;
+    doc.messageId = 'reply';
+  } else {
+    doc.onDemand = await extractDocument({ fileId: 'doc', ...source });
+  }
   const imageFile = row('img', 'image/png', imageData.length, 'schema.png');
   Object.assign(imageFile, imageRecord);
   const files = [doc, row('pdf', 'application/pdf', pdf.length, 'course.pdf'), imageFile];
   const req = {
     user: { id: 'owner', tenantId: 'tenant' },
     config: {
+      filters,
       fileConfig: {
         serverFileSizeLimit: 15,
         endpoints: { AutoLLM: { supportedMimeTypes: ['^(text|application|image)/'] } },
@@ -165,7 +176,12 @@ async function setup({
       claim: jest.fn(),
       signal,
     },
-    documentInputs: { currentFileIds: current, historicalFileIds: history, query },
+    documentInputs: {
+      currentFileIds: current,
+      historicalFileIds: history,
+      codeOutputMessageIds: codeOutput ? new Map([['doc', 'reply']]) : undefined,
+      query,
+    },
   });
   const root = prepared.roots[0];
   const reader = resources.getDocumentReader?.('main');
@@ -294,7 +310,11 @@ it('reopens a scoped native assistant PNG as one Responses image block', async (
   expect(getFiles).toHaveBeenCalledWith(
     expect.objectContaining({
       context: {
-        $in: [FileContext.message_attachment, FileContext.image_generation],
+        $in: [
+          FileContext.message_attachment,
+          FileContext.image_generation,
+          FileContext.code_interpreter,
+        ],
       },
     }),
     null,
@@ -462,7 +482,171 @@ async function officeZip(path: string, xml: string): Promise<Buffer> {
 }
 
 const office = 'application/vnd.openxmlformats-officedocument.';
+it('searches and reads a generated Word file on demand, revalidating before every read', async () => {
+  const data = await officeZip(
+    'word/document.xml',
+    '<w:document><w:body><w:p><w:r><w:t>Kirchhoff</w:t></w:r></w:p></w:body></w:document>',
+  );
+  const mimeType = office + 'wordprocessingml.document';
+  const { attached, files, call, download, getFiles } = await setup({
+    current: [],
+    history: ['doc'],
+    codeOutput: true,
+    attachment: { filename: 'result.docx', mimeType, data },
+  });
+  const card = String(attached.messages[0].content);
+  expect(card).toContain('"generated":true');
+  expect(card).toContain('result.docx');
+  expect(card).not.toContain('Kirchhoff');
+  expect(download).not.toHaveBeenCalled();
+  const hits = await call({ file_id: 'doc', mode: 'search', query: 'Kirchhoff' });
+  expect(hits.injectedMessages?.[0].content).toContain('Kirchhoff');
+  const selection = { file_id: 'doc', mode: 'text', sections: [1] };
+  expect((await call(selection)).injectedMessages?.[0].content).toContain('Kirchhoff');
+  expect(download).toHaveBeenCalledTimes(1);
+  const original = await call({ file_id: 'doc', mode: 'original' });
+  expect(original.injectedMessages?.[0].content).toContainEqual({
+    type: 'input_file',
+    filename: 'result.docx',
+    file_data: 'data:' + mimeType + ';base64,' + data.toString('base64'),
+  });
+  expect(files[0].onDemand).toBeUndefined();
+  files[0].expiredAt = new Date(1);
+  expect((await call(selection)).status).toBe('error');
+  expect(getFiles).toHaveBeenCalledTimes(5);
+  expect(download).toHaveBeenCalledTimes(2);
+});
+
 it.each([
+  { messageId: 'sibling' },
+  { messageId: undefined },
+  { conversationId: undefined },
+  { conversationId: 'elsewhere' },
+  { context: FileContext.message_attachment },
+  { user: 'other' },
+  { tenantId: 'other' },
+  { metadata: { destinationChosen: true } },
+])('rejects a generated document after its scope changes (%j)', async (change) => {
+  const { files, call, download } = await setup({
+    current: [],
+    history: ['doc'],
+    codeOutput: true,
+  });
+  Object.assign(files[0], change);
+  expect((await call({ file_id: 'doc', mode: 'original' })).status).toBe('error');
+  expect(download).not.toHaveBeenCalled();
+});
+
+it('does not let an upload reference grant access to a generated file', async () => {
+  const { files, call, download } = await setup();
+  files[0].context = FileContext.code_interpreter;
+  files[0].messageId = 'reply';
+  expect((await call({ file_id: 'doc', mode: 'original' })).status).toBe('error');
+  expect(download).not.toHaveBeenCalled();
+});
+
+it('applies extracted-text filters before forwarding a generated Word original', async () => {
+  const data = await officeZip(
+    'word/document.xml',
+    '<w:document><w:body><w:p><w:r><w:t>PRIVATE-MARKER</w:t></w:r></w:p></w:body></w:document>',
+  );
+  const { call, download } = await setup({
+    current: [],
+    history: ['doc'],
+    codeOutput: true,
+    attachment: { filename: 'result.docx', mimeType: office + 'wordprocessingml.document', data },
+    filters: {
+      files: {
+        pii: {
+          fields: ['extracted_text'],
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-MARKER' }],
+        },
+      },
+    },
+  });
+  await expect(call({ file_id: 'doc', mode: 'original' })).rejects.toMatchObject({
+    code: 'content_filter_block',
+  });
+  expect(download).toHaveBeenCalledTimes(1);
+});
+
+it.each(['application/pdf', 'application/octet-stream'])(
+  'reads a generated PDF stored as %s through the page-limited reader',
+  async (mimeType) => {
+    const { call, download, attached } = await setup({
+      current: [],
+      history: ['doc'],
+      codeOutput: true,
+      policy: { pdfPages: 1 },
+      attachment: { filename: 'report.pdf', mimeType, data: pdf },
+    });
+    expect(attached.messages[0].content).toContain('"format":"pdf"');
+    expect(download).not.toHaveBeenCalled();
+    const original = { file_id: 'doc', mode: 'original', pages: [47] };
+    const result = await call(original);
+    expect(result.status).toBe('success');
+    expect(JSON.stringify(result.injectedMessages)).toContain('data:application/pdf;base64,');
+    expect((await call(original)).status).toBe('error');
+    expect(download).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(['unrelated bytes', '%PDF-garbage'])(
+  'rejects a broken legacy PDF containing %s',
+  async (bad) => {
+    const { call } = await setup({
+      current: [],
+      history: ['doc'],
+      codeOutput: true,
+      attachment: {
+        filename: 'result.pdf',
+        mimeType: 'application/octet-stream',
+        data: Buffer.from(bad),
+      },
+    });
+    for (const mode of ['text', 'original']) {
+      const result = await call({ file_id: 'doc', mode, pages: [1] });
+      expect(result.status).toBe('error');
+      expect(result.injectedMessages).toBeUndefined();
+    }
+  },
+);
+
+it('reads generated YAML locally without offering a provider-original mode', async () => {
+  const { call, attached } = await setup({
+    current: [],
+    history: ['doc'],
+    codeOutput: true,
+    attachment: {
+      filename: 'notes.yaml',
+      mimeType: 'application/yaml',
+      data: Buffer.from('topic: Kirchhoff'),
+    },
+  });
+  expect(attached.messages[0].content).toContain('"modes":["search","text"]');
+  const read = await call({ file_id: 'doc', mode: 'text', lines: [1, 1] });
+  expect(read.injectedMessages?.[0].content).toContain('Kirchhoff');
+  expect((await call({ file_id: 'doc', mode: 'original' })).status).toBe('error');
+});
+
+it('reopens generated PNGs while omitting unsupported images', async () => {
+  const generated = (mimeType: string, filename: string) =>
+    setup({
+      current: [],
+      history: ['doc'],
+      codeOutput: true,
+      attachment: { filename, mimeType, data: image },
+    });
+  const png = await generated('image/png', 'chart.png');
+  const result = await png.call({ file_id: 'doc', mode: 'original' });
+  expect(JSON.stringify(result.injectedMessages)).toContain(image.toString('base64'));
+  const svg = await generated('image/svg+xml', 'chart.svg');
+  expect(svg.reader).toBeUndefined();
+  expect(svg.attached.messages[0].content).not.toContain('chart.svg');
+});
+
+const documents = [
   {
     filename: 'notes.docx',
     mimeType: office + 'wordprocessingml.document',
@@ -505,14 +689,16 @@ it.each([
     selection: { lines: [3, 3] },
     data: () => Buffer.from('def UNSELECTED():\n\n    return "marqueur"'),
   },
-])(
-  'opens $filename as a located excerpt, a search result and a byte-identical original',
-  async ({ filename, mimeType, selection, data }) => {
+];
+it.each(documents.flatMap((doc) => [false, true].map((codeOutput) => ({ ...doc, codeOutput }))))(
+  'opens $filename as a located excerpt, a search result and a byte-identical original (generated=$codeOutput)',
+  async ({ filename, mimeType, selection, data, codeOutput }) => {
     const buffer = await data();
     const { call, download, attached } = await setup({
       attachment: { filename, mimeType, data: buffer },
       current: [],
       history: ['doc'],
+      codeOutput,
     });
     expect(JSON.stringify(attached.messages)).not.toContain('marqueur');
     const result = await call({ file_id: 'doc', mode: 'text', ...selection });
@@ -521,14 +707,14 @@ it.each([
     expect(result.injectedMessages?.[0].content).not.toContain('UNSELECTED');
     const hits = await call({ file_id: 'doc', mode: 'search', query: 'marqueur' });
     expect(hits.injectedMessages?.[0].content).toContain('marqueur');
-    expect(download).not.toHaveBeenCalled();
+    expect(download).toHaveBeenCalledTimes(codeOutput ? 1 : 0);
     const original = await call({ file_id: 'doc', mode: 'original' });
     expect(original.injectedMessages?.[0].content).toContainEqual({
       type: 'input_file',
       filename,
       file_data: 'data:' + mimeType + ';base64,' + buffer.toString('base64'),
     });
-    expect(download).toHaveBeenCalledTimes(1);
+    expect(download).toHaveBeenCalledTimes(codeOutput ? 2 : 1);
   },
 );
 

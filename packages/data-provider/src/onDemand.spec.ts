@@ -1,4 +1,5 @@
 import {
+  isOnDemandCodeOutput,
   isOnDemandFile,
   getOnDemandFormat,
   getOnDemandFileConfig,
@@ -34,6 +35,31 @@ it('keeps explicit destinations and other file contexts and supports a per-forma
   expect(isOnDemandFile({ ...file, context: 'agents' }, config)).toBe(false);
   expect(isOnDemandFile({ ...file, metadata: { destinationChosen: true } }, config)).toBe(false);
   expect(isOnDemandFile({ type: 'image/png' }, config)).toBe(false);
+});
+
+it('applies format and destination policy to Code Interpreter outputs separately from uploads', () => {
+  const config = getOnDemandFileConfig({ onDemand }, 'AutoLLM');
+  const output = { context: 'code_interpreter', type: 'application/pdf', filename: 'result.pdf' };
+  expect(isOnDemandCodeOutput(output, config)).toBe(true);
+  expect(isOnDemandFile(output, config)).toBe(false);
+  expect(isOnDemandCodeOutput(output)).toBe(false);
+  expect(isOnDemandCodeOutput({ ...output, context: 'execute_code' }, config)).toBe(false);
+  const legacy = { ...output, type: 'application/octet-stream' };
+  expect(isOnDemandCodeOutput(legacy, config)).toBe(true);
+  expect(isOnDemandCodeOutput({ ...legacy, filename: 'unknown.bin' }, config)).toBe(false);
+  expect(isOnDemandFile({ ...legacy, context: 'message_attachment' }, config)).toBe(false);
+  expect(isOnDemandCodeOutput({ ...legacy, metadata: { destinationChosen: true } }, config)).toBe(
+    false,
+  );
+  expect(isOnDemandCodeOutput({ ...output, metadata: { destinationChosen: true } }, config)).toBe(
+    false,
+  );
+  expect(
+    isOnDemandCodeOutput(
+      output,
+      getOnDemandFileConfig({ onDemand: { ...onDemand, formats: ['docx'] } }, 'AutoLLM'),
+    ),
+  ).toBe(false);
 });
 
 it('recognizes only native PNG Responses outputs in the generated-image context', () => {

@@ -7,6 +7,19 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-16
 
+- Reopen saved Code Interpreter outputs with `provide_files` on later
+  turns. Check the publishing reply on the active branch and extract text
+  on demand. Keep workspace restoration available for edits. Read PowerPoint
+  slides in presentation order, including slides inserted by Python.
+- Recognize generated PDFs by their header. Check older binary PDF outputs
+  on access without migrating them. Read generated text such as YAML and logs
+  even when the provider cannot accept the original. Apply configured text
+  filters before sending generated document originals.
+- Verified search, text and original reads against two saved presentations
+  and a Word document in the local Docker API. Simulated workspace transfers
+  matched the saved bytes. Browser tests with a simulated provider reopened
+  DOCX and PDF outputs after reload, read them without Python and restored
+  them for editing. Focused tests, TypeScript, lint and Lighthouse passed.
 - Render Markdown images under `sandbox:/mnt/data/` where the assistant placed
   them. Resolve each image against the current message's stored attachments
   and keep the gallery and download links. Show the description when a

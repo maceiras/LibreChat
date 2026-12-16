@@ -19,6 +19,11 @@ const SHARP_FORMAT_MIME_TYPES: Readonly<Record<string, string>> = {
 
 export type EncodedImageMetadata = Pick<Metadata, 'format' | 'compression'>;
 
+/** Identifies PDF bytes by the signature required at the start of a PDF file. */
+export function hasPdfHeader(buffer: Buffer): boolean {
+  return buffer.subarray(0, 5).toString('latin1') === '%PDF-';
+}
+
 /**
  * Resolves the media type of an encoded image from what sharp read back out of it.
  *

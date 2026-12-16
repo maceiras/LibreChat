@@ -8,17 +8,11 @@ export interface ArchiveEntry {
   data: Buffer;
 }
 
-export async function readArchiveEntries(
+async function readValidatedArchiveEntries(
   data: Buffer,
   limits: DocumentExtractionLimits,
   select: (name: string) => boolean,
 ): Promise<ArchiveEntry[]> {
-  await assertSafeZipSize(data, {
-    name: 'document archive',
-    maxTotalBytes: limits.maxArchiveTotalBytes,
-    maxEntryBytes: limits.maxArchiveEntryBytes,
-  });
-
   return await new Promise((resolve, reject) => {
     yauzl.fromBuffer(data, { lazyEntries: true }, (error, archive) => {
       if (error || !archive) {
@@ -79,6 +73,36 @@ export async function readArchiveEntries(
       archive.readEntry();
     });
   });
+}
+
+async function validateArchive(data: Buffer, limits: DocumentExtractionLimits): Promise<void> {
+  await assertSafeZipSize(data, {
+    name: 'document archive',
+    maxTotalBytes: limits.maxArchiveTotalBytes,
+    maxEntryBytes: limits.maxArchiveEntryBytes,
+  });
+}
+
+export async function readArchiveEntries(
+  data: Buffer,
+  limits: DocumentExtractionLimits,
+  select: (name: string) => boolean,
+): Promise<ArchiveEntry[]> {
+  await validateArchive(data, limits);
+  return readValidatedArchiveEntries(data, limits, select);
+}
+
+/** Validate once, then let metadata from the first read constrain the second read. */
+export async function readArchiveEntryGroups(
+  data: Buffer,
+  limits: DocumentExtractionLimits,
+  firstSelect: (name: string) => boolean,
+  secondSelect: (first: readonly ArchiveEntry[]) => (name: string) => boolean,
+): Promise<[ArchiveEntry[], ArchiveEntry[]]> {
+  await validateArchive(data, limits);
+  const first = await readValidatedArchiveEntries(data, limits, firstSelect);
+  const second = await readValidatedArchiveEntries(data, limits, secondSelect(first));
+  return [first, second];
 }
 
 const NAMED_XML_ENTITIES: Record<string, string> = {

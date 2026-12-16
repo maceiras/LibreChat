@@ -119,6 +119,71 @@ describe('on-demand document extraction', () => {
     expect(result.segments[1].text).toBe('Deuxième\nCorps');
   });
 
+  test('uses the PowerPoint presentation order instead of slide part filenames', async () => {
+    const data = await archive({
+      'ppt/presentation.xml': [
+        '<p:presentation><p-main:sldIdLst>',
+        '<p:sldId xmlns:ns0="http://schemas.openxmlformats.org/officeDocument/2006/relationships" id="256" ns0:id="rId3"/>',
+        '<p:sldId id="257" r:id="rId1"/>',
+        '<p:sldId id="258" r:id="rId2"/>',
+        '</p-main:sldIdLst><p14:section><p14:sldIdLst><p14:sldId id="257"/></p14:sldIdLst></p14:section></p:presentation>',
+      ].join(''),
+      'ppt/_rels/presentation.xml.rels': [
+        '<Relationships>',
+        '<pkg-rel:Relationship Target="./slides/slide1.xml" Type="officeDocument/relationships/slide" Id="rId1"/>',
+        '<Relationship Id="rId2" Type="officeDocument/relationships/slide" Target="slides/slide2.xml"/>',
+        '<Relationship Id="rId3" Type="officeDocument/relationships/slide" Target="slides/slide3.xml"/>',
+        '</Relationships>',
+      ].join(''),
+      'ppt/slides/slide1.xml': '<p:sld><a:p><a:r><a:t>Physique 1</a:t></a:r></a:p></p:sld>',
+      'ppt/slides/slide2.xml': '<p:sld><a:p><a:r><a:t>Physique 2</a:t></a:r></a:p></p:sld>',
+      'ppt/slides/slide3.xml': '<p:sld><a:p><a:r><a:t>Physique 3</a:t></a:r></a:p></p:sld>',
+    });
+    const result = await extractDocument({
+      data,
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      filename: 'ordered-deck.pptx',
+      fileId: 'ordered-pptx-file',
+    });
+
+    expect(result.slideCount).toBe(3);
+    expect(result.segments.map(({ reference, text }) => [reference, text])).toEqual([
+      ['diapositive 1', 'Physique 3'],
+      ['diapositive 2', 'Physique 1'],
+      ['diapositive 3', 'Physique 2'],
+    ]);
+
+    const limited = await extractDocument({
+      data,
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      filename: 'ordered-deck.pptx',
+      fileId: 'limited-ordered-pptx-file',
+      limits: { maxSlides: 2 },
+    });
+    expect(limited.slideCount).toBe(3);
+    expect(limited.segments.map(({ reference, text }) => [reference, text])).toEqual([
+      ['diapositive 1', 'Physique 3'],
+      ['diapositive 2', 'Physique 1'],
+    ]);
+    expect(limited.warnings).toContainEqual(expect.objectContaining({ code: 'slides_truncated' }));
+  });
+
+  test('rejects incomplete PowerPoint relationship metadata instead of renumbering slide parts', async () => {
+    const data = await archive({
+      'ppt/presentation.xml':
+        '<p:presentation><p:sldIdLst><p:sldId id="256" r:id="missing"/></p:sldIdLst></p:presentation>',
+      'ppt/_rels/presentation.xml.rels': '<Relationships/>',
+      'ppt/slides/slide1.xml': '<p:sld><a:p><a:r><a:t>Orphan</a:t></a:r></a:p></p:sld>',
+    });
+    await expect(
+      extractDocument({
+        data,
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        filename: 'broken-order.pptx',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_document' });
+  });
+
   test('refuses an archive entry beyond the decompressed cap', async () => {
     const data = await archive({ 'word/document.xml': 'x'.repeat(4_096) });
     await expect(

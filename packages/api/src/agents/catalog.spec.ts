@@ -187,7 +187,43 @@ describe('on-demand historical catalog', () => {
     });
   });
 
-  it('admits only unbound native images from assistant messages', () => {
+  it('binds only generated attachments on the active branch to their publishing replies', () => {
+    const output = (id: string) => ({
+      ...file(id, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+      filename: 'report.docx',
+      context: FileContext.code_interpreter,
+    });
+    const result = prepareOnDemandDocumentInputs({
+      config,
+      currentFiles: [output('current')],
+      historyHeadMessageId: 'head',
+      historyRows: [
+        { messageId: 'root', role: 'user', files: [output('user')] },
+        {
+          messageId: 'reply',
+          parentMessageId: 'root',
+          isCreatedByUser: false,
+          files: [output('wrong-field')],
+          attachments: [output('doc'), { ...output('legacy'), context: FileContext.execute_code }],
+        },
+        {
+          messageId: 'other',
+          parentMessageId: 'root',
+          role: 'assistant',
+          attachments: [output('sibling')],
+        },
+        { messageId: 'head', parentMessageId: 'reply', role: 'user' },
+      ],
+    });
+    expect(result).toEqual({
+      currentFileIds: [],
+      historicalFileIds: ['doc'],
+      codeOutputMessageIds: new Map([['doc', 'reply']]),
+      query: '',
+    });
+  });
+
+  it('admits only unbound native images from the image generation tool', () => {
     expect(
       collectOnDemandHistoricalFileIds({
         config,

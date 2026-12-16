@@ -93,10 +93,35 @@ export function isNativeImageGenerationFile(file: OnDemandFileReference): boolea
   );
 }
 
-export function isOnDemandFile(file: OnDemandFileReference, config?: OnDemandFileConfig): boolean {
+function isEnabledFormat(file: OnDemandFileReference, config?: OnDemandFileConfig): boolean {
   if (!config || file.metadata?.destinationChosen === true) return false;
-  if (file.context && file.context !== 'message_attachment' && !isNativeImageGenerationFile(file))
-    return false;
   const format = getOnDemandFormat(file.type, file.filename);
   return format != null && config.formats.includes(format);
+}
+
+export function isOnDemandFile(file: OnDemandFileReference, config?: OnDemandFileConfig): boolean {
+  if (file.context && file.context !== 'message_attachment' && !isNativeImageGenerationFile(file))
+    return false;
+  return isEnabledFormat(file, config);
+}
+
+/** Older Code Interpreter PDFs have a generic MIME. The reader must verify the bytes on access. */
+export function isLegacyCodePdf(file: OnDemandFileReference): boolean {
+  return (
+    file.context === 'code_interpreter' &&
+    file.type === 'application/octet-stream' &&
+    /\.pdf$/i.test(file.filename ?? '')
+  );
+}
+
+/** Only for stored assistant attachments. A current upload cannot claim a generated file ID. */
+export function isOnDemandCodeOutput(
+  file: OnDemandFileReference,
+  config?: OnDemandFileConfig,
+): boolean {
+  if (file.context !== 'code_interpreter') return false;
+  return isEnabledFormat(
+    isLegacyCodePdf(file) ? { ...file, type: 'application/pdf' } : file,
+    config,
+  );
 }

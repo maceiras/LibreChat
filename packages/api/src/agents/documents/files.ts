@@ -2,6 +2,8 @@ import { Providers } from '@librechat/agents';
 import {
   FileContext,
   getOnDemandFormat,
+  isLegacyCodePdf,
+  isOnDemandCodeOutput,
   isOnDemandFile,
   mergeFileConfig,
   ON_DEMAND_INDEX_VERSION,
@@ -16,10 +18,10 @@ import { extractDocument, supportsOnDemandExtraction } from '~/files/ondemand/ex
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { readTransferBuffer, throwIfAborted } from '../transfer';
 import { validateImage, validatePdf } from '~/files/validation';
+import { hasPdfHeader, sniffImageMimeType } from '~/files/mime';
 import { responsesFileBlock } from '~/files/encode/document';
 import { extractPdfPages } from '~/files/ondemand/pdf';
 import { imageDataUrl } from '~/files/encode/image';
-import { sniffImageMimeType } from '~/files/mime';
 
 export interface DocumentDependencies {
   req: ServerRequest;
@@ -45,7 +47,7 @@ interface DocumentStore {
 }
 
 const fields =
-  'file_id filename context llmDeliveryPath bytes user tenantId conversationId type source filepath storageKey expiredAt expiresAt metadata.destinationChosen metadata.routingMimeType metadata.onDemand';
+  'file_id filename context llmDeliveryPath bytes user tenantId conversationId messageId type source filepath storageKey expiredAt expiresAt metadata.destinationChosen metadata.routingMimeType metadata.onDemand';
 const indexHeaders =
   'version fileId format textAvailable originalAvailable estimatedTokens truncated pageCount sectionCount slideCount sheetCount rowCount lineCount'
     .split(' ')
@@ -75,11 +77,27 @@ export function createDocumentStore(
   config: OnDemandFileConfig,
   conversationId: string,
   endpoint: string,
+  codeOutputMessageIds?: ReadonlyMap<string, string>,
 ): DocumentStore {
   const limit = mergeFileConfig(req.config?.fileConfig).serverFileSizeLimit ?? 20 * 1024 * 1024;
-  const matchesScope = (file: IMongoFile) =>
-    scopeMatches(file, req, conversationId) &&
-    (file.context !== FileContext.image_generation || file.conversationId === conversationId);
+  function matchesScope(file: IMongoFile): boolean {
+    if (!scopeMatches(file, req, conversationId)) return false;
+    const replyId = codeOutputMessageIds?.get(file.file_id);
+    if (replyId != null || file.context === FileContext.code_interpreter) {
+      return (
+        replyId != null &&
+        file.messageId === replyId &&
+        file.conversationId === conversationId &&
+        isOnDemandCodeOutput(file, config) &&
+        file.bytes <= limit &&
+        isRestorableFile(file, req, conversationId)
+      );
+    }
+    return (
+      (file.context !== FileContext.image_generation || file.conversationId === conversationId) &&
+      isOnDemandFile(file, config)
+    );
+  }
   async function lookup(ids: string[], details: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     const records = new Map<string, IMongoFile>();
@@ -89,26 +107,33 @@ export function createDocumentStore(
         file_id: { $in: ids },
         user: req.user.id,
         tenantId: req.user.tenantId ?? { $in: [null] },
-        context: { $in: [FileContext.message_attachment, FileContext.image_generation] },
+        context: {
+          $in: [
+            FileContext.message_attachment,
+            FileContext.image_generation,
+            FileContext.code_interpreter,
+          ],
+        },
         $or: [{ conversationId }, { conversationId: null }, { conversationId: { $exists: false } }],
       },
       null,
       fields + (details ? ' text onDemand' : ' ' + indexHeaders),
     );
     signal.throwIfAborted();
+    // Apply the endpoint's PDF policy to legacy outputs. Never use stored text for unverified bytes.
+    const candidates = files?.map((file) =>
+      codeOutputMessageIds?.has(file.file_id) && isLegacyCodePdf(file)
+        ? { ...file, type: 'application/pdf', onDemand: undefined, text: undefined }
+        : file,
+    );
     const admitted = filterFilesByEndpointRuntimeConfig(req.config, {
-      files: files ?? [],
+      files: candidates,
       endpoint,
       skipTotalSizeLimit: true,
       preserveTextSources: true,
     });
     for (const file of admitted) {
-      if (
-        !ids.includes(file.file_id) ||
-        !matchesScope(file) ||
-        isExpired(file, Date.now()) ||
-        !isOnDemandFile(file, config)
-      )
+      if (!ids.includes(file.file_id) || !matchesScope(file) || isExpired(file, Date.now()))
         continue;
       if (
         file.onDemand &&
@@ -125,23 +150,26 @@ export function createDocumentStore(
   function describe(file: IMongoFile, current: boolean): DocumentEntry | undefined {
     const format = getOnDemandFormat(file.type, file.filename);
     if (!format) return;
-    const original =
+    const readable =
       file.bytes <= limit &&
       matchesScope(file) &&
       isRestorableFile(file, req, conversationId) &&
-      supportsOriginal(format, file) &&
       file.onDemand?.originalAvailable !== false;
+    const original = readable && supportsOriginal(format, file);
     const text =
       format !== 'image' &&
       (file.onDemand?.textAvailable ??
         (Boolean(file.text) ||
           (!current && format === 'document' && file.llmDeliveryPath === 'text') ||
-          (original && supportsOnDemandExtraction(file.type, file.filename))));
+          (readable && supportsOnDemandExtraction(file.type, file.filename))));
+    if (!original && !text && file.context === FileContext.code_interpreter) return;
     return {
       id: file.file_id,
       name: safeFilename(file.filename),
       current,
-      generated: file.context === FileContext.image_generation,
+      generated:
+        file.context === FileContext.image_generation ||
+        file.context === FileContext.code_interpreter,
       format,
       original,
       text,
@@ -161,15 +189,26 @@ export function createDocumentStore(
     const data = await readTransferBuffer(stream, limit, signal);
     signal.throwIfAborted();
     if (!data.length) throw new Error('Empty file');
+    if (
+      file.context === FileContext.code_interpreter &&
+      file.type === 'application/pdf' &&
+      !hasPdfHeader(data)
+    )
+      throw new Error('Invalid PDF');
     return data;
   }
 
-  /** Only pre-feature records need a transient index. Do not download historical files for cards. */
+  // Keep at most one transient index for repeated reads of an immutable output in this turn.
+  let lastOutputIndex: DocumentIndex | undefined;
+
+  /** Index generated outputs and older uploads only when the reader requests their text. */
   async function indexFor(
     file: IMongoFile,
     signal: AbortSignal,
   ): Promise<DocumentIndex | undefined> {
     if (file.onDemand) return file.onDemand;
+    const generated = file.context === FileContext.code_interpreter;
+    if (generated && lastOutputIndex?.fileId === file.file_id) return lastOutputIndex;
     const format = getOnDemandFormat(file.type, file.filename);
     if (format === 'image') return;
     const source = { filename: safeFilename(file.filename), fileId: file.file_id };
@@ -178,11 +217,13 @@ export function createDocumentStore(
       isRestorableFile(file, req, conversationId)
     ) {
       try {
-        return await extractDocument({
+        const index = await extractDocument({
           ...source,
           mimeType: file.type,
           data: await download(file, signal),
         });
+        if (generated) lastOutputIndex = index;
+        return index;
       } catch (error) {
         throwIfAborted(signal, error);
       }

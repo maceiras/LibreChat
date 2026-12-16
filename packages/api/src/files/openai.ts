@@ -23,6 +23,7 @@ import type { ServerRequest } from '~/types';
 import { createRecordExists, withStoredUploadCleanup } from './orphan';
 import { getConfiguredFileSizeLimit } from './encode/utils';
 import { getStorageMetadata } from '~/storage/metadata';
+import { hasPdfHeader } from './mime';
 
 const containerReferenceSchema = z.object({
   container_id: z.string().regex(/^cntr_[a-zA-Z0-9_-]+$/),
@@ -85,6 +86,11 @@ async function getImageMetadata(
   } catch (error) {
     logger.warn('[OpenAI Code Interpreter] Unable to inspect image; keeping download', error);
   }
+}
+
+function getPdfMimeType(buffer: Buffer, filename: string): string | undefined {
+  if (path.extname(filename).toLowerCase() !== '.pdf') return;
+  return hasPdfHeader(buffer) ? 'application/pdf' : undefined;
 }
 
 /** Read incrementally so missing or incorrect Content-Length cannot bypass the file limit. */
@@ -568,12 +574,14 @@ export function createOpenAIFileHandler({
             const filename = path.posix.basename(citation.filename.replace(/\\/g, '/'));
             const file_id = randomUUID();
             const image = await getImageMetadata(buffer, filename);
+            const pdfType = image ? undefined : getPdfMimeType(buffer, filename);
             const source = image ? (imageSource ?? defaultSource) : defaultSource;
             const { saveBuffer } = getStrategyFunctions(source);
             if (!saveBuffer) {
               throw new Error(`File storage is unavailable for strategy ${source}`);
             }
-            const type = image?.type ?? (inferMimeType(filename, '') || 'application/octet-stream');
+            const type =
+              image?.type ?? pdfType ?? (inferMimeType(filename, '') || 'application/octet-stream');
             const extension = image
               ? `.${type.slice('image/'.length)}`
               : path

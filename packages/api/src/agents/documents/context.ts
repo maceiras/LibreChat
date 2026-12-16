@@ -56,7 +56,7 @@ export function buildDocumentContext({
   let context = heading;
   if (entries.some((entry) => entry.generated)) {
     context +=
-      ' Generated images are marked generated and listed newest first. Older or unavailable files may be missing. Ask if the version is unclear.';
+      ' Generated files are marked generated and listed newest first. Older or unavailable files may be missing. Ask if the version is unclear.';
   }
   const included: DocumentEntry[] = [];
   function append(data: string): boolean {

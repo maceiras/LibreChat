@@ -30,7 +30,7 @@ const args = z.strictObject({
 export const documentToolDefinition: LCTool = {
   name: PROVIDE_FILES,
   description:
-    'Read one conversation attachment directly, without a code workspace. Use supplied content first. ' +
+    'Read an uploaded or generated file from the conversation attachment cards without a code workspace. Use supplied content first. ' +
     'search requires query (keywords). text requires one selection: PDF pages, DOCX sections, PPTX slides, ' +
     'sheet with optional range, or inclusive [start,end] CSV rows / text lines. Positions start at 1. ' +
     'To continue, repeat that selection with the returned cursor. original sends just the specified PDF pages ' +

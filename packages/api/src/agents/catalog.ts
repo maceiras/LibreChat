@@ -2,6 +2,7 @@ import {
   Constants,
   getOnDemandFormat,
   isNativeImageGenerationFile,
+  isOnDemandCodeOutput,
   isOnDemandFile,
 } from 'librechat-data-provider';
 import type { OnDemandFileConfig, TFile } from 'librechat-data-provider';
@@ -23,6 +24,8 @@ export type OnDemandStoredMessage = {
 export type OnDemandDocumentInputs = {
   currentFileIds: string[];
   historicalFileIds: string[];
+  /** File ID to the assistant reply that published it on this branch. */
+  codeOutputMessageIds?: ReadonlyMap<string, string>;
   query: string;
 };
 
@@ -103,15 +106,17 @@ function messageRole(message: OnDemandStoredMessage): 'user' | 'assistant' | und
 }
 
 function isHistoricalReference(
-  message: OnDemandStoredMessage,
+  role: 'user' | 'assistant',
   file: FileReference,
   config: OnDemandFileConfig,
 ): boolean {
-  const role = messageRole(message);
   if (role === 'user') {
     return file.context !== 'image_generation' && isOnDemandFile(file, config);
   }
-  return role === 'assistant' && isNativeImageGenerationFile(file) && isOnDemandFile(file, config);
+  return (
+    isOnDemandCodeOutput(file, config) ||
+    (isNativeImageGenerationFile(file) && isOnDemandFile(file, config))
+  );
 }
 
 /** Returns the active branch from root to head. Sibling rows are never considered. */
@@ -143,32 +148,33 @@ function walkStoredBranch(rows: readonly OnDemandStoredMessage[], headMessageId?
   return branch;
 }
 
-/**
- * Collects ordinary user uploads and native assistant images on one durable conversation branch.
- * The result is oldest-to-newest even when a limit retains only the most recent references. This
- * deliberately reads stored rows rather than the compacted prompt projection, so summaries and
- * HITL resumes can rebuild the same catalog without replaying file contents.
- */
-export function collectOnDemandHistoricalFileIds({
-  config,
-  storedMessages,
-  parentMessageId,
-  excludeFileIds = [],
-  limit,
-}: {
+type HistoryOptions = {
   config?: OnDemandFileConfig;
   storedMessages: readonly OnDemandStoredMessage[];
   parentMessageId?: string | null;
   excludeFileIds?: Iterable<string>;
   limit?: number;
-}): string[] {
+};
+
+/**
+ * Collects ordinary uploads and native assistant outputs on one durable conversation branch.
+ * The result is oldest-to-newest even when a limit retains only the most recent references. This
+ * deliberately reads stored rows rather than the compacted prompt projection, so summaries and
+ * HITL resumes can rebuild the same catalog without replaying file contents.
+ */
+function collectHistory({
+  config,
+  storedMessages,
+  parentMessageId,
+  excludeFileIds = [],
+  limit,
+}: HistoryOptions): Pick<OnDemandDocumentInputs, 'historicalFileIds' | 'codeOutputMessageIds'> {
   if (config == null) {
-    return [];
+    return { historicalFileIds: [] };
   }
 
   const excludedIds = requestedFileIdSet(excludeFileIds);
-  const historicalIds = new Set<string>();
-  const historicalFileIds: string[] = [];
+  const historicalIds = new Map<string, string | undefined>();
   for (const message of walkStoredBranch(storedMessages, parentMessageId)) {
     const role = messageRole(message);
     if (!role) continue;
@@ -182,17 +188,32 @@ export function collectOnDemandHistoricalFileIds({
         id == null ||
         excludedIds.has(id) ||
         historicalIds.has(id) ||
-        !isHistoricalReference(message, file, config)
+        !isHistoricalReference(role, file, config)
       ) {
         continue;
       }
-      historicalIds.add(id);
-      historicalFileIds.push(id);
+      historicalIds.set(
+        id,
+        file.context === 'code_interpreter' ? (message.messageId ?? undefined) : undefined,
+      );
     }
   }
 
   const boundedLimit = Math.max(0, limit ?? config.catalogLimit);
-  return boundedLimit === 0 ? [] : historicalFileIds.slice(-boundedLimit);
+  const historicalFileIds =
+    boundedLimit === 0 ? [] : [...historicalIds.keys()].slice(-boundedLimit);
+  const codeOutputMessageIds = new Map<string, string>();
+  for (const id of historicalFileIds) {
+    const messageId = historicalIds.get(id);
+    if (messageId) codeOutputMessageIds.set(id, messageId);
+  }
+  return codeOutputMessageIds.size
+    ? { historicalFileIds, codeOutputMessageIds }
+    : { historicalFileIds };
+}
+
+export function collectOnDemandHistoricalFileIds(options: HistoryOptions): string[] {
+  return collectHistory(options).historicalFileIds;
 }
 
 /**
@@ -229,7 +250,7 @@ export function prepareOnDemandDocumentInputs({
 
   const boundedCurrentFileIds = currentFileIds.slice(0, config.catalogLimit);
   const historicalCapacity = Math.max(0, config.catalogLimit - boundedCurrentFileIds.length);
-  const boundedHistoricalFileIds = collectOnDemandHistoricalFileIds({
+  const history = collectHistory({
     config,
     storedMessages: historyRows,
     parentMessageId: historyHeadMessageId,
@@ -237,13 +258,13 @@ export function prepareOnDemandDocumentInputs({
     limit: historicalCapacity,
   });
 
-  if (boundedCurrentFileIds.length === 0 && boundedHistoricalFileIds.length === 0) {
+  if (boundedCurrentFileIds.length === 0 && history.historicalFileIds.length === 0) {
     return undefined;
   }
 
   return {
     currentFileIds: boundedCurrentFileIds,
-    historicalFileIds: boundedHistoricalFileIds,
+    ...history,
     query: typeof query === 'string' ? query : '',
   };
 }

@@ -2,6 +2,7 @@ import os from 'node:os';
 import sharp from 'sharp';
 import path from 'node:path';
 import { model } from 'mongoose';
+import { PDFDocument } from 'pdf-lib';
 import { fileSchema } from '@librechat/data-schemas';
 import { FileContext, FileSources } from 'librechat-data-provider';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
@@ -323,6 +324,54 @@ describe('Responses container files', () => {
       'images',
       'uploads',
     ]);
+  });
+
+  it('persists a verified PDF output with its detected MIME type', async () => {
+    const source = await PDFDocument.create();
+    source.addPage([200, 300]);
+    const buffer = Buffer.from(await source.save());
+    const test = setup();
+    test.fetch.mockImplementation(async () => new Response(new Uint8Array(buffer)));
+    test.output.content = [
+      {
+        type: 'text',
+        text: '[Report](sandbox:/mnt/data/report.pdf)',
+        annotations: [{ ...citation, filename: '/mnt/data/report.pdf' }],
+      },
+    ];
+
+    await test.invoke();
+
+    const file = test.onFile.mock.calls[0][0] as IMongoFile;
+    expect(file).toMatchObject({
+      filename: 'report.pdf',
+      type: 'application/pdf',
+      bytes: buffer.length,
+      context: FileContext.code_interpreter,
+    });
+    expect(test.saveBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({ basePath: 'uploads', fileName: `${file.file_id}.pdf` }),
+    );
+    expect(await readFile(file.filepath)).toEqual(buffer);
+  });
+
+  it('does not promote malformed PDF bytes by filename', async () => {
+    const buffer = Buffer.from('this is not a PDF');
+    const test = setup();
+    test.fetch.mockImplementation(async () => new Response(new Uint8Array(buffer)));
+    test.output.content = [
+      {
+        type: 'text',
+        text: '[Report](sandbox:/mnt/data/report.pdf)',
+        annotations: [{ ...citation, filename: '/mnt/data/report.pdf' }],
+      },
+    ];
+
+    await test.invoke();
+
+    const file = test.onFile.mock.calls[0][0] as IMongoFile;
+    expect(file.type).toBe('application/octet-stream');
+    expect(await readFile(file.filepath)).toEqual(buffer);
   });
 
   it.each([
