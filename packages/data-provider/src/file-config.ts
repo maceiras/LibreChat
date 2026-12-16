@@ -383,16 +383,32 @@ export const codeTypeMapping: { [key: string]: string } = {
   c: 'text/x-c', // .c - C source
   cs: 'text/x-csharp', // .cs - C# source
   cpp: 'text/x-c++', // .cpp - C++ source
+  cc: 'text/x-c++', // .cc - C++ source
+  cxx: 'text/x-c++', // .cxx - C++ source
+  ipp: 'text/x-c++', // .ipp - C++ implementation
+  tpp: 'text/x-c++', // .tpp - C++ template implementation
+  inl: 'text/x-c++', // .inl - C++ inline definitions
+  ino: 'text/x-c++', // .ino - Arduino sketch
+  pde: 'text/plain', // .pde - Processing or legacy Arduino sketch
   h: 'text/x-h', // .h - C/C++ header
+  hpp: 'text/x-h', // .hpp - C++ header
+  hh: 'text/x-h', // .hh - C++ header
+  hxx: 'text/x-h', // .hxx - C++ header
   md: 'text/markdown', // .md - Markdown
   php: 'text/x-php', // .php - PHP source
   py: 'text/x-python', // .py - Python source
+  pyi: 'text/x-python', // .pyi - Python type stub
+  ipynb: 'application/json', // .ipynb - Jupyter notebook
   rb: 'text/x-ruby', // .rb - Ruby source
   tex: 'text/x-tex', // .tex - LaTeX source
   java: 'text/x-java', // .java - Java source
   js: 'text/javascript', // .js - JavaScript source
+  mjs: 'text/javascript', // .mjs - JavaScript ES module
+  cjs: 'text/javascript', // .cjs - JavaScript CommonJS module
   sh: 'application/x-sh', // .sh - Shell script
   ts: 'application/typescript', // .ts - TypeScript source
+  mts: 'application/typescript', // .mts - TypeScript ES module
+  cts: 'application/typescript', // .cts - TypeScript CommonJS module
   tar: 'application/x-tar', // .tar - Tar archive
   zip: 'application/zip', // .zip - ZIP archive
   txt: 'text/plain', // .txt - Plain text file
@@ -401,6 +417,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   tsv: 'text/tab-separated-values', // .tsv - Tab-separated values
   parquet: 'application/x-parquet', // .parquet - Apache Parquet columnar storage
   json: 'application/json', // .json - JSON file
+  jsonl: 'text/plain', // .jsonl - JSON Lines
+  ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
@@ -474,6 +492,10 @@ export const codeTypeMapping: { [key: string]: string } = {
   asm: 'text/plain', // .asm - Assembly source
   s: 'text/plain', // .s - Assembly source
   v: 'text/plain', // .v - V or Verilog source
+  vhd: 'text/plain', // .vhd - VHDL source
+  vhdl: 'text/plain', // .vhdl - VHDL source
+  sv: 'text/plain', // .sv - SystemVerilog source
+  svh: 'text/plain', // .svh - SystemVerilog header
   zig: 'text/plain', // .zig - Zig source
   nim: 'text/plain', // .nim - Nim source
   cr: 'text/plain', // .cr - Crystal source

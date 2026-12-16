@@ -25,6 +25,7 @@ import {
   textMimeTypes,
 } from './file-config';
 import { resolveDefaultLLMDeliveryPath } from './resolve-llm-delivery-path';
+import { getOnDemandFormat } from './onDemand';
 import { EModelEndpoint } from './schemas';
 
 describe('inferMimeType', () => {
@@ -64,6 +65,43 @@ describe('inferMimeType', () => {
     expect(inferMimeType('archive.zip', '')).toBe('application/zip');
     expect(inferMimeType('photo.heic', '')).toBe('image/heic');
     expect(inferMimeType('Main.java', '')).toBe('text/x-java');
+  });
+
+  it.each([
+    ['Blink.ino', 'text/x-c++'],
+    ['Sensor.hpp', 'text/x-h'],
+    ['main.cc', 'text/x-c++'],
+    ['main.cxx', 'text/x-c++'],
+    ['Sensor.hh', 'text/x-h'],
+    ['Sensor.hxx', 'text/x-h'],
+    ['Vector.ipp', 'text/x-c++'],
+    ['Vector.tpp', 'text/x-c++'],
+    ['Vector.inl', 'text/x-c++'],
+    ['Sketch.pde', 'text/plain'],
+    ['counter.vhd', 'text/plain'],
+    ['counter.vhdl', 'text/plain'],
+    ['counter.sv', 'text/plain'],
+    ['config.svh', 'text/plain'],
+    ['index.mjs', 'text/javascript'],
+    ['index.cjs', 'text/javascript'],
+    ['index.mts', 'application/typescript'],
+    ['index.cts', 'application/typescript'],
+    ['sensors.pyi', 'text/x-python'],
+    ['lesson.ipynb', 'application/json'],
+    ['records.jsonl', 'text/plain'],
+    ['records.ndjson', 'text/plain'],
+  ])('infers an accepted upload type for %s when the browser reports none', (name, expected) => {
+    const type = inferMimeType(name, '');
+    expect(type).toBe(expected);
+    expect(baseFileConfig.checkType(type)).toBe(true);
+    expect(getOnDemandFormat(type, name)).toBe('text');
+  });
+
+  it('preserves explicit media and disk types for ambiguous source file extensions', () => {
+    expect(inferMimeType('clip.mts', 'video/mp2t')).toBe('video/mp2t');
+    expect(inferMimeType('disk.vhd', 'application/x-virtualbox-vhd')).toBe(
+      'application/x-virtualbox-vhd',
+    );
   });
 
   it('should return empty string for unknown extension with no browser type', () => {

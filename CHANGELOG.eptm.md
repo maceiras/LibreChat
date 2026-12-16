@@ -7,6 +7,13 @@ and compatibility, limitations, and validation notes when available.
 
 ## 2026-12-16
 
+- Infer missing upload types for Arduino and Processing sketches, C++ source
+  and headers, VHDL, SystemVerilog, JavaScript and TypeScript modules, Python
+  stubs, Jupyter notebooks and JSON Lines. Keep browser-supplied types for
+  ambiguous extensions such as `.mts` and `.vhd`.
+- Checked all 22 extensions with files selected in Chromium, the upload
+  validator and Auto EPTM text extraction. The extracted text matched each
+  sample, including the notebook JSON. A video labeled `video/mp2t` was rejected.
 - Reopen saved Code Interpreter outputs with `provide_files` on later
   turns. Check the publishing reply on the active branch and extract text
   on demand. Keep workspace restoration available for edits. Read PowerPoint
