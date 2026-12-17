@@ -10,3 +10,5 @@ export interface IBanner extends Document {
   persistable: boolean;
   tenantId?: string;
 }
+
+export type ActivePopupRecord = Pick<IBanner, 'bannerId' | 'message' | 'displayFrom' | 'displayTo'>;

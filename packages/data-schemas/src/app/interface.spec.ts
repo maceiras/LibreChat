@@ -4,6 +4,17 @@ import type { AppConfig } from '~/types';
 import { loadDefaultInterface, deriveSpecInterface } from './interface';
 
 describe('loadDefaultInterface', () => {
+  it('passes configured announcements through to signed-in clients', async () => {
+    const announcements = { menuLabel: 'Nouveautés', archiveUrl: '/docs/releases/' };
+    const configDefaults = getConfigDefaults();
+    const result = await loadDefaultInterface({
+      config: { interface: { announcements } },
+      configDefaults,
+    });
+    expect(result?.announcements).toEqual(announcements);
+    expect((await loadDefaultInterface({ configDefaults }))?.announcements).toBeUndefined();
+  });
+
   it('uses the schema default for URL auto-submit when not configured', async () => {
     const interfaceConfig = await loadDefaultInterface({
       config: {},

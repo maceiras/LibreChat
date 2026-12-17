@@ -86,6 +86,8 @@ export interface IUser extends Document {
   pinnedOrder?: string[];
   /** Per-skill active/inactive overrides. Key = skillId, value = active state. */
   skillStates?: Record<string, boolean>;
+  /** Announcement ids dismissed by this account. Missing on legacy users. */
+  dismissedPopupIds?: string[];
   createdAt?: Date;
   updatedAt?: Date;
   /** Field for external source identification (for consistency with TPrincipal schema) */

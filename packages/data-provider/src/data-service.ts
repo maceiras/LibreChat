@@ -37,6 +37,7 @@ import type {
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { ScheduleMCPConsentView, ConfirmScheduleMCPConsent } from './types/scheduleConsent';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
+import type { TPopupResponse, TDismissPopupResponse } from './announcements';
 import type { TFileConfig } from './file-config';
 import type * as tl from './types/tools';
 import type * as t from './types';
@@ -2006,6 +2007,14 @@ export function acceptTerms(): Promise<t.TAcceptTermsResponse> {
 
 export function getBanner(): Promise<t.TBannerResponse> {
   return request.get(endpoints.banner());
+}
+
+export function getPopup(): Promise<TPopupResponse> {
+  return request.get(endpoints.popup());
+}
+
+export function dismissPopup(bannerId: string): Promise<TDismissPopupResponse> {
+  return request.post(endpoints.dismissPopup(bannerId));
 }
 
 export function updateFeedback(

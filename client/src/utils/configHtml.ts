@@ -21,14 +21,33 @@ const CONFIG_HTML_SAFE_URI =
 type ConfigHtmlSanitizerOptions = {
   allowedTags?: readonly string[];
   allowedAttr?: readonly string[];
+  allowUrl?: (url: string) => boolean;
 };
 
 export function createConfigHtmlSanitizer({
   allowedTags = CONFIG_HTML_INLINE_TAGS,
   allowedAttr = CONFIG_HTML_LINK_ATTR,
+  allowUrl,
 }: ConfigHtmlSanitizerOptions = {}) {
   const sanitizer = DOMPurify();
   sanitizer.addHook('afterSanitizeAttributes', (node) => {
+    if (allowUrl) {
+      for (const name of ['href', 'src', 'poster']) {
+        const url = node.getAttribute(name);
+        if (url != null && !allowUrl(url)) {
+          node.removeAttribute(name);
+        }
+      }
+    }
+    if (node.tagName === 'VIDEO') {
+      if (!node.hasAttribute('src')) {
+        node.remove();
+        return;
+      }
+      node.setAttribute('controls', '');
+      node.setAttribute('playsinline', '');
+      node.setAttribute('preload', 'none');
+    }
     if (node.tagName === 'A') {
       node.setAttribute('target', '_blank');
       node.setAttribute('rel', 'noopener noreferrer');

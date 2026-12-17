@@ -43,6 +43,7 @@ import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { MobileDrawerScrim } from '~/components/UnifiedSidebar/mobile';
 import AnalyticsConsent from '~/components/System/AnalyticsConsent';
 import useKeyboardShortcuts from '~/hooks/useKeyboardShortcuts';
+import Announcements from '~/components/Banners/Announcements';
 import useDrawerDismiss from '~/hooks/Nav/useDrawerDismiss';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
@@ -146,6 +147,9 @@ function RootLayout() {
   const { data: termsData } = useUserTermsQuery({
     enabled: isAuthenticated && config?.interface?.termsOfService?.modalAcceptance === true,
   });
+  const termsReady =
+    config?.interface?.termsOfService?.modalAcceptance !== true ||
+    (!showTerms && termsData?.termsAccepted === true);
   const highlightThrottleMs = normalizeCodeHighlightThrottleMs(
     config?.interface?.codeHighlightThrottleMs,
   );
@@ -202,10 +206,18 @@ function RootLayout() {
                     {/* The drawer stops being painted once it is closed and
                         settled, so it needs the same travel window the scrim and
                         the pane's `inert` read. */}
-                    <UnifiedSidebar
-                      isSliding={isSliding}
-                      switchToHistory={newChatSwitchToHistory}
-                    />
+                    <Announcements
+                      key={user?.id}
+                      userId={user?.id}
+                      options={
+                        isConfigReady && termsReady ? config?.interface?.announcements : undefined
+                      }
+                    >
+                      <UnifiedSidebar
+                        isSliding={isSliding}
+                        switchToHistory={newChatSwitchToHistory}
+                      />
+                    </Announcements>
                     <div
                       ref={paneRef}
                       data-testid="app-pane"

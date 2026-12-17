@@ -86,6 +86,7 @@ export enum QueryKeys {
   health = 'health',
   userTerms = 'userTerms',
   banner = 'banner',
+  popup = 'popup',
   /* Memories */
   memories = 'memories',
   principalSearch = 'principalSearch',
@@ -146,6 +147,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  dismissPopup = 'dismissPopup',
   slackApps = 'slackApps',
   slackWorkspaces = 'slackWorkspaces',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',

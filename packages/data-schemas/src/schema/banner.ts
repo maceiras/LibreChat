@@ -1,15 +1,5 @@
-import { Schema, Document } from 'mongoose';
-
-export interface IBanner extends Document {
-  bannerId: string;
-  message: string;
-  displayFrom: Date;
-  displayTo?: Date;
-  type: 'banner' | 'popup';
-  isPublic: boolean;
-  persistable: boolean;
-  tenantId?: string;
-}
+import { Schema } from 'mongoose';
+import type { IBanner } from '~/types/banner';
 
 const bannerSchema: Schema<IBanner> = new Schema<IBanner>(
   {
@@ -49,5 +39,8 @@ const bannerSchema: Schema<IBanner> = new Schema<IBanner>(
   },
   { timestamps: true },
 );
+
+bannerSchema.index({ tenantId: 1, type: 1, displayFrom: -1, _id: -1 });
+bannerSchema.index({ tenantId: 1, type: 1, bannerId: 1 });
 
 export default bannerSchema;

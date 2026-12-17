@@ -41,6 +41,7 @@ import {
   scheduledMCPReadOnlyPolicySchema,
 } from './types/scheduleConsent';
 import { partialWithoutDefaults } from './zod';
+import { isDocsPath } from './announcements';
 
 export const tenantIdSchema = z
   .string()
@@ -3448,6 +3449,13 @@ export const interfaceSchema = z
       .optional(),
     termsOfService: termsOfServiceSchema.optional(),
     customWelcome: z.string().optional(),
+    /** Opt in to authenticated announcements and an optional permanent release notes link. */
+    announcements: z
+      .object({
+        menuLabel: z.string().trim().min(1).max(64).optional(),
+        archiveUrl: z.string().refine(isDocsPath).optional(),
+      })
+      .optional(),
     /** What heads the welcome screen when an agent, assistant or branded spec is
      *  selected: its name (`entity`), or the time-of-day greeting with the user's
      *  name (`greeting`) for deployments whose header selector already names it. */

@@ -71,6 +71,36 @@ afterEach(() => {
   restoreAuthUserCacheEnv();
 });
 
+describe('popup dismissals', () => {
+  it('records a popup once under concurrent idempotent writes', async () => {
+    const user = await User.create({ email: 'popup@example.com' });
+    const userId = user._id.toString();
+    await expect(
+      Promise.all(Array.from({ length: 8 }, () => methods.dismissPopupForUser(userId, 'popup-1'))),
+    ).resolves.toEqual(Array.from({ length: 8 }, () => true));
+    await expect(User.findById(userId).lean()).resolves.toMatchObject({
+      dismissedPopupIds: ['popup-1'],
+    });
+  });
+
+  it('invalidates cached auth documents after a dismissal', async () => {
+    enableAuthUserDocCache();
+    const user = await User.create({ email: 'popup-cache@example.com' });
+    const userId = user._id.toString();
+    const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
+    const cache = {
+      set: jest.fn().mockResolvedValue(true),
+      get: jest.fn().mockResolvedValue(['auth-cache-key']),
+      delete: jest.fn().mockResolvedValue(true),
+    };
+    const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+
+    await expect(methodsWithCache.dismissPopupForUser(userId, 'popup-1')).resolves.toBe(true);
+    expect(cache.delete).toHaveBeenCalledWith('auth-cache-key');
+    expect(cache.delete).toHaveBeenCalledWith(indexKey);
+  });
+});
+
 describe('consumeBackupCode', () => {
   async function createRecoveryUser() {
     return User.create({

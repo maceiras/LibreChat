@@ -102,6 +102,7 @@ export * from './schedules';
 export * from './schedules/service';
 export * from './skills';
 export * from './favorites';
+export * from './banners';
 /* User */
 export * from './user';
 /* Agent Plugins */

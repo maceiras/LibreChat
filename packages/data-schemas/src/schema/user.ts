@@ -229,6 +229,16 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
       of: Boolean,
       default: () => new Map(),
     },
+    dismissedPopupIds: {
+      type: [
+        {
+          type: String,
+          maxlength: 128,
+          match: /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/,
+        },
+      ],
+      default: undefined,
+    },
     /** Field for external source identification (for consistency with TPrincipal schema) */
     idOnTheSource: {
       type: String,

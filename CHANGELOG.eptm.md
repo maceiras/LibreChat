@@ -5,6 +5,17 @@ Current base: LibreChat `v0.8.9` (`d4e85d220`). Entries are listed newest first.
 Features are grouped by integration date, with commit references, behavior changes,
 and compatibility, limitations, and validation notes when available.
 
+## 2026-12-17
+
+- Display the latest active popup after sign-in and acceptance of any required
+  terms. Remember dismissals per account and let users revisit the announcement
+  or its archive from the account menu when `interface.announcements` is set.
+- Filter the existing HTML message and support a user-controlled video with a
+  poster. Restrict popup links and media to local `/docs/` paths.
+- Verified the admin preset, terms acceptance, playback and dismissal across
+  two browser sessions with an isolated MongoDB. Checked the account menu at
+  desktop and mobile widths. Lighthouse startup checks passed.
+
 ## 2026-12-16
 
 - Infer missing upload types for Arduino and Processing sketches, C++ source

@@ -221,6 +221,7 @@ export function createUserMethods(
     userId: string,
     environment: StatefulCodeEnvironment,
   ) => Promise<IUser | null>;
+  dismissPopupForUser: (userId: string, bannerId: string) => Promise<boolean>;
 } {
   /**
    * Normalizes email fields in search criteria to lowercase and trimmed.
@@ -1179,6 +1180,19 @@ export function createUserMethods(
       : null;
   }
 
+  async function dismissPopupForUser(userId: string, bannerId: string): Promise<boolean> {
+    const result = await mongoose.models.User.updateOne(
+      { _id: userId },
+      { $addToSet: { dismissedPopupIds: bannerId } },
+      { runValidators: true },
+    );
+    if (result.matchedCount === 0) {
+      return false;
+    }
+    await invalidateAuthUserDocCache(userId);
+    return true;
+  }
+
   return {
     findScheduleOwner,
     findUser,
@@ -1211,6 +1225,7 @@ export function createUserMethods(
     updateUserPlugins,
     toggleUserMemories,
     updateUserStatefulCodeEnvironment,
+    dismissPopupForUser,
   };
 }
 

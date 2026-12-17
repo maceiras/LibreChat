@@ -1,5 +1,6 @@
 /* config */
 export * from './azure';
+export * from './announcements';
 export * from './bedrock';
 export * from './balance';
 export * from './config';

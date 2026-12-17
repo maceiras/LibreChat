@@ -10,12 +10,14 @@ import {
   Files,
   Keyboard,
   LifeBuoy,
+  Megaphone,
   LogOut,
   Scale,
   ShieldCheck,
 } from 'lucide-react';
 import { ArchivedChatsModal } from '~/components/Nav/SettingsTabs/General/ArchivedChatsModal';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
+import { useAnnouncementMenu } from '~/components/Banners/Announcements';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -103,6 +105,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const { user, logout } = useAuthContext();
   const { data: startupConfig } = useGetStartupConfig();
   const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(startupConfig);
+  const announcements = useAnnouncementMenu();
   const setShowSettings = useSetAtom(settingsOpenAtom);
   const setShowFiles = useSetAtom(showFilesDialogAtom);
   const setFilesDialogTrigger = useSetAtom(filesDialogTriggerAtom);
@@ -149,6 +152,16 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           {user?.email ?? localize('com_nav_user')}
         </div>
         <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
+        {announcements && (
+          <Menu.MenuItem
+            onClick={() => announcements.open(accountSettingsButtonRef)}
+            className="select-item text-sm"
+            data-testid="nav-announcements"
+          >
+            <Megaphone className="icon-md" aria-hidden="true" />
+            {announcements.label}
+          </Menu.MenuItem>
+        )}
         <HelpSubmenu
           helpAndFaqURL={startupConfig?.helpAndFaqURL}
           termsOfServiceURL={termsOfServiceUrl}
